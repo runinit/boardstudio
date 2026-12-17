@@ -81,12 +81,11 @@ fn open(b_at: (f64, f64)) -> (CoreEngine, SceneDelta) {
 fn reply(
     engine: &mut CoreEngine,
     revision: u64,
-    edit: serde_json::Value,
+    edit: OutlineEdit,
 ) -> Result<CommittedScene, String> {
-    let operation = serde_json::from_value(serde_json::json!({
-        "kind": "apply-outline-edit", "edit": edit
-    }))
-    .expect("the typed outline operation parses");
+    let operation = EditOperation::ApplyOutlineEdit {
+        edit: Box::new(edit),
+    };
     engine.commit_edit(fixture::commit(
         "outline-edit",
         "outline-edit",
@@ -95,13 +94,12 @@ fn reply(
     ))
 }
 
-fn edit(engine: &mut CoreEngine, revision: u64, edit: serde_json::Value) -> SceneDelta {
+fn edit(engine: &mut CoreEngine, revision: u64, edit: OutlineEdit) -> SceneDelta {
     scene(reply(engine, revision, edit))
 }
 
 /// A non-outline operation (for example a component move) submitted at the same seam.
-fn raw_edit(engine: &mut CoreEngine, revision: u64, operation: serde_json::Value) -> SceneDelta {
-    let operation = serde_json::from_value(operation).expect("the operation parses");
+fn raw_edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> SceneDelta {
     scene(engine.commit_edit(fixture::commit("raw-edit", "raw-edit", revision, operation)))
 }
 
@@ -125,20 +123,30 @@ fn create_refined(engine: &mut CoreEngine, revision: u64) -> SceneDelta {
     edit(engine, revision, board_op("board", change, 4))
 }
 
-fn board_op(board_id: &str, change: serde_json::Value, seed: u64) -> serde_json::Value {
-    serde_json::json!({
-        "target": {"kind": "board", "boardId": board_id},
-        "change": change,
-        "seed": seed,
-    })
+/// Build a typed board-target outline edit. Change payloads arrive as JSON
+/// fixtures and decode into the typed `OutlineChange` vocabulary here, at
+/// the test-builder boundary.
+fn board_op(board_id: &str, change: serde_json::Value, seed: u64) -> OutlineEdit {
+    OutlineEdit {
+        target: OutlineEditTarget::Board {
+            board_id: board_id.into(),
+        },
+        change: serde_json::from_value(change).expect("outline change fixture"),
+        seed,
+        reviewed: None,
+    }
 }
 
-fn version_op(version_id: &str, change: serde_json::Value, seed: u64) -> serde_json::Value {
-    serde_json::json!({
-        "target": {"kind": "version", "boardId": "board", "versionId": version_id},
-        "change": change,
-        "seed": seed,
-    })
+fn version_op(version_id: &str, change: serde_json::Value, seed: u64) -> OutlineEdit {
+    OutlineEdit {
+        target: OutlineEditTarget::Version {
+            board_id: "board".into(),
+            version_id: version_id.into(),
+        },
+        change: serde_json::from_value(change).expect("outline change fixture"),
+        seed,
+        reviewed: None,
+    }
 }
 
 fn snapshot_value(engine: &mut CoreEngine) -> serde_json::Value {

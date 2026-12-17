@@ -19,7 +19,8 @@
 
 use boardstudio_core::archive::{self, ArchiveEntry};
 use boardstudio_core::model::{
-    EditCommand, EditOperation, EditPhase, Position, ProjectDoc, SceneDelta, Vec2,
+    EditCommand, EditOperation, EditPhase, MirroredCompanionMode, MirroredHalfMode, Pose2,
+    Position, ProjectDoc, SceneDelta, Vec2,
 };
 use boardstudio_core::{CoreEngine, EditOutcome};
 use serde_json::json;
@@ -150,20 +151,35 @@ fn mirrored_half_creation_without_source_instance_is_refused_atomically() {
     let opened = engine.open(document).expect("open mirror-half fixture");
     let revision = opened.document.revision;
 
-    for (mode, board_id, instance_id) in [
-        ("new-board", Some("mirror"), "mirror"),
-        ("reuse-board", None, "flipped"),
-    ] {
-        let operation: EditOperation = serde_json::from_value(json!({
-            "kind": "create-mirrored-half", "pairId": "pair", "sourceInstanceId": "board",
-            "mode": if mode == "new-board" {
-                json!({ "kind": "new-board", "boardId": board_id, "instanceId": instance_id })
-            } else {
-                json!({ "kind": "reuse-board", "instanceId": instance_id })
+    for (mode, half_mode) in [
+        (
+            "new-board",
+            MirroredHalfMode::NewBoard {
+                board_id: "mirror".into(),
+                instance_id: "mirror".into(),
             },
-            "mapping": { "at": { "x": 0, "y": 0 }, "rotation": 0 },
-        }))
-        .expect("mirror operation model");
+        ),
+        (
+            "reuse-board",
+            MirroredHalfMode::ReuseBoard {
+                instance_id: "flipped".into(),
+            },
+        ),
+    ] {
+        let operation = EditOperation::CreateMirroredHalf {
+            pair_id: "pair".into(),
+            source_instance_id: "board".into(),
+            mode: half_mode,
+            labels: None,
+            physical_setup: None,
+            companion_mode: MirroredCompanionMode::default(),
+            companion_tweak: None,
+            mapping: Pose2 {
+                at: Vec2::default(),
+                rotation: 0.0,
+            },
+            mounting_hole: None,
+        };
         let refusal = engine
             .commit_edit(EditCommand {
                 base_revision: revision,

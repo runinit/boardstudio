@@ -1335,8 +1335,6 @@ pub struct KeycapResolution {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(tag = "kind", rename_all = "kebab-case"))]
 pub enum KeycapBoardChange {
     Color {
         value: String,
@@ -1345,7 +1343,6 @@ pub enum KeycapBoardChange {
         value: String,
     },
     /// Cap and legend colours together, so a colorway swatch is one atomic undo step.
-    #[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
     Colorway {
         color: String,
         legend_color: String,
@@ -1355,8 +1352,6 @@ pub enum KeycapBoardChange {
     },
 }
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(tag = "kind", rename_all = "kebab-case"))]
 pub enum KeycapMatrixChange {
     Profile { value: Option<KeycapProfile> },
     Mount { value: Option<KeycapMount> },
@@ -1364,8 +1359,6 @@ pub enum KeycapMatrixChange {
     WallThickness { value: f64 },
 }
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(tag = "kind", rename_all = "kebab-case"))]
 pub enum KeycapKeyChange {
     Profile { value: Option<KeycapProfile> },
     Mount { value: Option<KeycapMount> },

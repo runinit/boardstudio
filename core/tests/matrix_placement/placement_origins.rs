@@ -13,16 +13,17 @@ fn swing_origin_changes_only_the_origin_and_swing_reset_restores_poses() {
         },
     ];
     let (_, before) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
-    let operation = |world: serde_json::Value| -> EditOperation {
-        serde_json::from_value(serde_json::json!(
-        {"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin-swing","world":world}}
-    ))
-        .unwrap()
+    let operation = |world: Option<Vec2>| -> EditOperation {
+        EditOperation::SetMatrixSplay {
+            matrix_id: "main".into(),
+            column: 1,
+            change: MatrixSplayChange::OriginSwing { world },
+        }
     };
     let (swing_scene, after) = commit_edit(
         &mut engine,
         &before,
-        operation(serde_json::json!({"x":22.0,"y":2.0})),
+        operation(Some(Vec2 { x: 22.0, y: 2.0 })),
     );
     let mut expected = before.matrices[0].clone();
     expected.column_layout[1].splay_origin = Vec2 { x: 3.0, y: 2.0 };
@@ -44,7 +45,7 @@ fn swing_origin_changes_only_the_origin_and_swing_reset_restores_poses() {
             at(&after, &member("main", row, 2))
         );
     }
-    let (_, reset) = commit_edit(&mut engine, &after, operation(serde_json::Value::Null));
+    let (_, reset) = commit_edit(&mut engine, &after, operation(None));
     assert_eq!(reset.matrices, before.matrices);
     assert_eq!(reset.parts, before.parts);
 }
@@ -52,8 +53,13 @@ fn swing_origin_changes_only_the_origin_and_swing_reset_restores_poses() {
 #[test]
 fn splay_origin_reports_the_matrix_and_every_member_including_unmoved_columns() {
     let (mut engine, _, doc) = fixture(3, 3);
-    let operation: EditOperation = serde_json::from_value(serde_json::json!(
-        {"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin","world":{"x":5.0,"y":-12.0}}})).unwrap();
+    let operation = EditOperation::SetMatrixSplay {
+        matrix_id: "main".into(),
+        column: 1,
+        change: MatrixSplayChange::Origin {
+            world: Some(Vec2 { x: 5.0, y: -12.0 }),
+        },
+    };
     let (scene, _) = commit_edit(&mut engine, &doc, operation);
     // The golden transcript pinned this reporting set: a column-1 splay origin
     // reports the matrix and all members, even columns whose geometry stays.
@@ -78,8 +84,13 @@ fn relative_origin_field_holds_keys_by_writing_only_the_nearest_steps() {
         },
     ];
     let (_, before) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
-    let operation: EditOperation = serde_json::from_value(serde_json::json!(
-        {"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin-relative","value":{"x":2.0,"y":3.0}}})).unwrap();
+    let operation = EditOperation::SetMatrixSplay {
+        matrix_id: "main".into(),
+        column: 1,
+        change: MatrixSplayChange::OriginRelative {
+            value: Vec2 { x: 2.0, y: 3.0 },
+        },
+    };
     let (_, after) = commit_edit(&mut engine, &before, operation);
     assert_same_poses(&before, &after, "relative field holds");
     assert_eq!(

@@ -309,12 +309,22 @@ fn a_malformed_mirrored_half_record_is_refused_on_open_and_replace() {
     let revision = accepted["document"]["revision"].clone();
     for refusal in [
         fixture::open_json(&mut engine, &document),
-        fixture::apply_json(
+        fixture::apply_command(
             &mut engine,
-            &json!({
-                "baseRevision":revision,"transactionId":"replace","phase":"commit",
-                "targetIds":[],"operation":{"kind":"replace-document","document":document}
-            }),
+            boardstudio_core::model::EditCommand {
+                base_revision: revision.as_u64().unwrap(),
+                transaction_id: "replace".into(),
+                phase: boardstudio_core::model::EditPhase::Commit,
+                target_ids: vec![],
+                operation: boardstudio_core::model::EditOperation::ReplaceDocument {
+                    document: Box::new(
+                        serde_json::from_value::<boardstudio_core::model::ProjectDoc>(
+                            document.clone(),
+                        )
+                        .expect("malformed-pair document fixture"),
+                    ),
+                },
+            },
         ),
     ] {
         let message = refusal.unwrap_err();

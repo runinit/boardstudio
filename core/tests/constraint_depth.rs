@@ -1,7 +1,11 @@
 //! Ticket 03: the public Core boundary refuses over-budget constraint traversal
 //! on Open and edit without changing accepted state.
-use crate::support::fixture::{self, apply_json, open_json};
+use crate::support::fixture::{self, apply_command, open_json};
 use boardstudio_core::CoreEngine;
+use boardstudio_core::electrical::ElectricalMode;
+use boardstudio_core::model::{
+    Constraint, ConstraintEndpoint, ConstraintRelation, EditCommand, EditOperation, EditPhase, Vec2,
+};
 use serde_json::{Value, json};
 
 /// Mirrors Core's private budget so this public-boundary test pins the documented value.
@@ -65,15 +69,25 @@ fn commit(
     id: &str,
     revision: u64,
     target_ids: &[&str],
-    operation: Value,
+    operation: EditOperation,
 ) -> Result<Value, String> {
-    apply_json(
+    apply_command(
         engine,
-        &json!({
-            "baseRevision": revision, "transactionId": id, "phase": "commit",
-            "targetIds": target_ids, "operation": operation
-        }),
+        EditCommand {
+            base_revision: revision,
+            transaction_id: id.into(),
+            phase: EditPhase::Commit,
+            target_ids: target_ids.iter().map(|id| id.to_string()).collect(),
+            operation,
+        },
     )
+}
+
+fn set_wiring_direct() -> EditOperation {
+    EditOperation::SetWiringMode {
+        board_id: "board".into(),
+        mode: ElectricalMode::Direct,
+    }
 }
 
 #[test]
@@ -94,14 +108,8 @@ fn at_budget_open_succeeds_and_an_edit_above_budget_is_refused_atomically() {
     let mut engine = CoreEngine::new();
     open(&mut engine, &document).expect("open");
 
-    let committed = commit(
-        &mut engine,
-        "commit",
-        0,
-        &["board"],
-        json!({"kind":"set-wiring-mode","boardId":"board","mode":"direct"}),
-    )
-    .expect("commit");
+    let committed =
+        commit(&mut engine, "commit", 0, &["board"], set_wiring_direct()).expect("commit");
     assert_eq!(committed["scene"]["revision"], 1);
     let accepted = snapshot(&mut engine);
 
@@ -110,12 +118,21 @@ fn at_budget_open_succeeds_and_an_edit_above_budget_is_refused_atomically() {
         "deep-edit",
         1,
         &["extra"],
-        json!({"kind":"set-constraint","constraint":{
-            "kind":"framed","id":"deep",
-            "source":{"kind":"part","partId":"p00000"},
-            "target":{"kind":"part","partId":"extra"},
-            "relation":{"kind":"offset","offset":{"x":10,"y":0},"rotation":0}
-        }}),
+        EditOperation::SetConstraint {
+            constraint: Constraint::Framed {
+                id: "deep".into(),
+                source: ConstraintEndpoint::Part {
+                    part_id: "p00000".into(),
+                },
+                target: ConstraintEndpoint::Part {
+                    part_id: "extra".into(),
+                },
+                relation: ConstraintRelation::Offset {
+                    offset: Vec2 { x: 10.0, y: 0.0 },
+                    rotation: 0.0,
+                },
+            },
+        },
     )
     .unwrap_err();
     assert!(refused.contains("depth exceeds"), "{refused}");
@@ -133,14 +150,8 @@ fn refused_deep_open_preserves_the_accepted_document_and_history() {
     accepted_document["revision"] = json!(4);
     open(&mut engine, &accepted_document).expect("open");
     assert_eq!(
-        commit(
-            &mut engine,
-            "commit",
-            4,
-            &["board"],
-            json!({"kind":"set-wiring-mode","boardId":"board","mode":"direct"}),
-        )
-        .expect("commit")["scene"]["revision"],
+        commit(&mut engine, "commit", 4, &["board"], set_wiring_direct(),).expect("commit")["scene"]
+            ["revision"],
         5
     );
     let accepted = snapshot(&mut engine);

@@ -39,9 +39,16 @@ fn matrix_encoder_press_accepts_layer_bindings_and_undo() {
     let doc = encoder_project();
     let mut engine = CoreEngine::new();
     scene(engine.open(doc.clone()));
-    let operation = serde_json::from_value(json!({
-        "kind":"edit-keymap", "change":{"kind":"binding","layerId":"base","keyId":"matrix/main/r0c0", "binding":{"kind":"mod-tap","hold":"LCTRL","tap":"A"}}
-    })).unwrap();
+    let operation = EditOperation::EditKeymap {
+        change: KeymapChange::Binding {
+            layer_id: "base".into(),
+            key_id: "matrix/main/r0c0".into(),
+            binding: KeyBinding::ModTap {
+                hold: "LCTRL".into(),
+                tap: "A".into(),
+            },
+        },
+    };
     let (_, edited) = scene(engine.commit_edit(EditCommand {
         base_revision: 0,
         transaction_id: "bind".into(),
@@ -170,10 +177,15 @@ fn press_scan_modes_are_exclusive_and_invalid_matrix_assignment_is_atomic() {
     let mut engine = CoreEngine::new();
     scene(engine.open(doc.clone()));
     let edit = |engine: &mut CoreEngine, revision, mode: &str| {
-        let operation: EditOperation = serde_json::from_value(
-            json!({"kind":"set-input-scan-mode","partId":"knob","mode":mode}),
-        )
-        .unwrap();
+        let mode = match mode {
+            "matrix" => PressScanMode::Matrix,
+            "direct" => PressScanMode::Direct,
+            _ => PressScanMode::Unassigned,
+        };
+        let operation = EditOperation::SetInputScanMode {
+            part_id: "knob".into(),
+            mode,
+        };
         engine.commit_edit(EditCommand {
             base_revision: revision,
             transaction_id: "scan".into(),
@@ -559,12 +571,23 @@ fn press_only_profiles_obey_matrix_direct_and_unassigned_modes() {
     let key = "matrix/main/r0c0";
     for (revision, mode, assignments) in [(0, "unassigned", 0), (1, "direct", 0), (2, "matrix", 1)]
     {
-        let reply = fixture::apply_json(
+        let mode_typed = match mode {
+            "direct" => PressScanMode::Direct,
+            "matrix" => PressScanMode::Matrix,
+            _ => PressScanMode::Unassigned,
+        };
+        let reply = fixture::apply_command(
             &mut engine,
-            &json!({
-                "baseRevision":revision,"transactionId":"mode","phase":"commit","targetIds":[key],
-                "operation":{"kind":"set-input-scan-mode","partId":key,"mode":mode}
-            }),
+            EditCommand {
+                base_revision: revision,
+                transaction_id: "mode".into(),
+                phase: EditPhase::Commit,
+                target_ids: vec![key.into()],
+                operation: EditOperation::SetInputScanMode {
+                    part_id: key.into(),
+                    mode: mode_typed,
+                },
+            },
         )
         .expect("mode edit");
         let document = &reply["document"];

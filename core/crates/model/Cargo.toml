@@ -6,9 +6,6 @@ publish = false
 license = "MIT OR Apache-2.0"
 autotests = false
 
-[features]
-wire-json = []
-
 [dependencies]
 boardstudio-contracts = { path = "../../../contracts/rust" }
 serde = { version = "1", features = ["derive"] }

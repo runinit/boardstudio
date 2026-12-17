@@ -6,8 +6,11 @@ use crate::support::session::{
 };
 use boardstudio_core::CoreEngine;
 use boardstudio_core::electrical::ElectricalPlanRequest;
-use boardstudio_core::model::{CaseAssemblyIR, ProjectDoc};
+use boardstudio_core::model::{
+    CaseAssemblyIR, EditOperation, ModuleDefinition, MountedModule, Pose2, ProjectDoc, Side, Vec2,
+};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn definition() -> Value {
     json!({"id":"reference","name":"Reference daughterboard","family":"expansion","variant":"bare board",
@@ -87,12 +90,15 @@ fn invalid_model_scale_cannot_enter_a_project_module_snapshot() {
         let mut engine = module_engine();
         let mut invalid = definition();
         invalid["models"] = json!([{"assetId":"source.step","offset":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0},"scale":{"x":scale,"y":1,"z":1}}]);
-        fixture::commit_json(
+        fixture::commit_op(
             &mut engine,
             "invalid",
             0,
             &[],
-            json!({"kind":"set-module-definition","definition":invalid}),
+            EditOperation::SetModuleDefinition {
+                definition: serde_json::from_value::<ModuleDefinition>(invalid)
+                    .expect("module definition fixture"),
+            },
         )
         .expect_err("Invalid scale must leave the document unchanged");
     }
@@ -103,21 +109,34 @@ fn removing_unknown_assembly_gate_requires_reviewed_geometry() {
     let mut engine = module_engine();
     let mut gated = definition();
     gated["gates"] = json!([{"output":"mechanical","code":"assembled-envelope","message":"Assembly dimensions remain unknown"}]);
-    fixture::commit_json(
+    fixture::commit_op(
         &mut engine,
         "attach",
         0,
         &[],
-        json!({"kind":"set-mounted-module","instance":placement("front","back",3.0),"definition":gated}),
+        EditOperation::SetMountedModule {
+            instance: Box::new(
+                serde_json::from_value::<MountedModule>(placement("front", "back", 3.0))
+                    .expect("mounted module fixture"),
+            ),
+            definition: Some(Box::new(
+                serde_json::from_value::<ModuleDefinition>(gated.clone())
+                    .expect("module definition fixture"),
+            )),
+            host_connector_definition: None,
+        },
     )
     .expect("attach");
     gated["gates"] = json!([]);
-    fixture::commit_json(
+    fixture::commit_op(
         &mut engine,
         "clear",
         1,
         &[],
-        json!({"kind":"set-module-definition","definition":gated}),
+        EditOperation::SetModuleDefinition {
+            definition: serde_json::from_value::<ModuleDefinition>(gated)
+                .expect("module definition fixture"),
+        },
     )
     .expect_err("Missing assembly dimensions cannot become a qualified bare PCB");
     let undo = fixture::undo_json(&mut engine).expect("undo");
@@ -132,12 +151,22 @@ fn removing_unknown_assembly_gate_requires_reviewed_geometry() {
 #[test]
 fn project_module_profiles_are_editable_and_undoable_without_rewriting_provenance() {
     let mut engine = module_engine();
-    let before = fixture::commit_json(
+    let before = fixture::commit_op(
         &mut engine,
         "attach",
         0,
         &[],
-        json!({"kind":"set-mounted-module","instance":placement("front","back",3.0),"definition":definition()}),
+        EditOperation::SetMountedModule {
+            instance: Box::new(
+                serde_json::from_value::<MountedModule>(placement("front", "back", 3.0))
+                    .expect("mounted module fixture"),
+            ),
+            definition: Some(Box::new(
+                serde_json::from_value::<ModuleDefinition>(definition())
+                    .expect("module definition fixture"),
+            )),
+            host_connector_definition: None,
+        },
     )
     .expect("attach");
     let mut changed = before["document"]["moduleDefinitions"][0].clone();
@@ -147,18 +176,24 @@ fn project_module_profiles_are_editable_and_undoable_without_rewriting_provenanc
         "profile",
         1,
         &["reference"],
-        json!({"kind":"set-module-definition","definition":changed}),
+        EditOperation::SetModuleDefinition {
+            definition: serde_json::from_value::<ModuleDefinition>(changed.clone())
+                .expect("module definition fixture"),
+        },
     )
     .expect("profile");
     assert_eq!(arr(&edited["scene"]["moduleScenes"][0]["volumes"]).len(), 1);
     let mut invalid = changed.clone();
     invalid["source"]["revision"] = json!("unrelated-new-source");
-    fixture::commit_json(
+    fixture::commit_op(
         &mut engine,
         "invalid",
         2,
         &[],
-        json!({"kind":"set-module-definition","definition":invalid}),
+        EditOperation::SetModuleDefinition {
+            definition: serde_json::from_value::<ModuleDefinition>(invalid)
+                .expect("module definition fixture"),
+        },
     )
     .unwrap_err();
     let undo = fixture::undo_json(&mut engine).expect("undo");
@@ -210,7 +245,18 @@ fn two_embedded_circuits_own_their_definitions_and_internal_nets_and_undo_atomic
         "first",
         0,
         &["first"],
-        json!({"kind":"embed-module-circuit","id":"first","definition":circuit,"hostBoardId":"host","pose":{"at":{"x":-20,"y":0},"rotation":90},"side":"front","joins":{}}),
+        EditOperation::EmbedModuleCircuit {
+            id: "first".into(),
+            definition: serde_json::from_value::<ModuleDefinition>(circuit.clone())
+                .expect("module definition fixture"),
+            host_board_id: "host".into(),
+            pose: Pose2 {
+                at: Vec2 { x: -20.0, y: 0.0 },
+                rotation: 90.0,
+            },
+            side: Side::Front,
+            joins: BTreeMap::new(),
+        },
     )
     .expect("first");
     let second = commit_to(
@@ -218,7 +264,18 @@ fn two_embedded_circuits_own_their_definitions_and_internal_nets_and_undo_atomic
         "second",
         1,
         &["second"],
-        json!({"kind":"embed-module-circuit","id":"second","definition":circuit,"hostBoardId":"host","pose":{"at":{"x":20,"y":0},"rotation":0},"side":"back","joins":{}}),
+        EditOperation::EmbedModuleCircuit {
+            id: "second".into(),
+            definition: serde_json::from_value::<ModuleDefinition>(circuit)
+                .expect("module definition fixture"),
+            host_board_id: "host".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 20.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Back,
+            joins: BTreeMap::new(),
+        },
     )
     .expect("second");
     let doc = &second["document"];
@@ -283,12 +340,23 @@ fn two_embedded_circuits_own_their_definitions_and_internal_nets_and_undo_atomic
 #[test]
 fn copying_the_unrepaired_haptic_retains_its_precise_electrical_blocker() {
     let mut engine = module_engine();
-    let reply = fixture::commit_json(
+    let reply = fixture::commit_op(
         &mut engine,
         "copy",
         0,
         &[],
-        json!({"kind":"embed-module-circuit","id":"source","definition":haptic(),"hostBoardId":"host","pose":{"at":{"x":0,"y":0},"rotation":0},"side":"front","joins":{}}),
+        EditOperation::EmbedModuleCircuit {
+            id: "source".into(),
+            definition: serde_json::from_value::<ModuleDefinition>(haptic())
+                .expect("module definition fixture"),
+            host_board_id: "host".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            joins: BTreeMap::new(),
+        },
     )
     .expect("copy");
     let finding = arr(&reply["scene"]["findings"])
@@ -439,12 +507,23 @@ fn private_module_contacts_use_actual_wires_across_mounted_and_embedded_devices(
     let mut embedded = haptic();
     embedded["electrical"] = json!({"protocol":"spi","requiredSignals":["cs"],"logicVoltage":3.3});
     embedded["circuit"]["ports"]["cs"] = embedded["circuit"]["ports"]["scl"].clone();
-    let copied = fixture::commit_json(
+    let copied = fixture::commit_op(
         &mut engine,
         "copy",
         0,
         &[],
-        json!({"kind":"embed-module-circuit","id":"driver","definition":embedded,"hostBoardId":"host","pose":{"at":{"x":-20,"y":0},"rotation":0},"side":"front","joins":{"cs":"shared-wire"}}),
+        EditOperation::EmbedModuleCircuit {
+            id: "driver".into(),
+            definition: serde_json::from_value::<ModuleDefinition>(embedded)
+                .expect("module definition fixture"),
+            host_board_id: "host".into(),
+            pose: Pose2 {
+                at: Vec2 { x: -20.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            joins: BTreeMap::from([("cs".to_owned(), "shared-wire".to_owned())]),
+        },
     )
     .expect("copy");
     let conflict = arr(&copied["scene"]["findings"])
@@ -477,12 +556,26 @@ fn mounted_and_embedded_fixed_addresses_share_the_actual_wire_ledger() {
     fixture::open_json(&mut engine, &doc).expect("open");
     let mut driver = haptic();
     driver["electrical"]["i2cAddress"] = json!(90);
-    let reply = fixture::commit_json(
+    let reply = fixture::commit_op(
         &mut engine,
         "copy",
         0,
         &[],
-        json!({"kind":"embed-module-circuit","id":"driver","definition":driver,"hostBoardId":"host","pose":{"at":{"x":-20,"y":0},"rotation":0},"side":"front","joins":{"scl":"clock-net","sda":"data-net"}}),
+        EditOperation::EmbedModuleCircuit {
+            id: "driver".into(),
+            definition: serde_json::from_value::<ModuleDefinition>(driver)
+                .expect("module definition fixture"),
+            host_board_id: "host".into(),
+            pose: Pose2 {
+                at: Vec2 { x: -20.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            joins: BTreeMap::from([
+                ("scl".to_owned(), "clock-net".to_owned()),
+                ("sda".to_owned(), "data-net".to_owned()),
+            ]),
+        },
     )
     .expect("copy");
     let finding = arr(&reply["scene"]["findings"])
@@ -743,7 +836,17 @@ fn module_attachment_is_atomic_and_resolves_facing_surface_gap_above_and_below()
         "attach",
         0,
         &["module-1"],
-        json!({"kind":"set-mounted-module","instance":placement("front","back",3.0),"definition":definition()}),
+        EditOperation::SetMountedModule {
+            instance: Box::new(
+                serde_json::from_value::<MountedModule>(placement("front", "back", 3.0))
+                    .expect("mounted module fixture"),
+            ),
+            definition: Some(Box::new(
+                serde_json::from_value::<ModuleDefinition>(definition())
+                    .expect("module definition fixture"),
+            )),
+            host_connector_definition: None,
+        },
     )
     .expect("attach");
     let above = reply["document"].clone();
@@ -762,7 +865,14 @@ fn module_attachment_is_atomic_and_resolves_facing_surface_gap_above_and_below()
         "bad",
         1,
         &["module-1"],
-        json!({"kind":"set-mounted-module","instance":placement("back","front",-1.0)}),
+        EditOperation::SetMountedModule {
+            instance: Box::new(
+                serde_json::from_value::<MountedModule>(placement("back", "front", -1.0))
+                    .expect("mounted module fixture"),
+            ),
+            definition: None,
+            host_connector_definition: None,
+        },
     )
     .unwrap_err();
     assert_eq!(
@@ -774,7 +884,14 @@ fn module_attachment_is_atomic_and_resolves_facing_surface_gap_above_and_below()
         "below",
         1,
         &["module-1"],
-        json!({"kind":"set-mounted-module","instance":placement("back","front",3.0)}),
+        EditOperation::SetMountedModule {
+            instance: Box::new(
+                serde_json::from_value::<MountedModule>(placement("back", "front", 3.0))
+                    .expect("mounted module fixture"),
+            ),
+            definition: None,
+            host_connector_definition: None,
+        },
     )
     .expect("below");
     let resolved = resolve_modules(&below["document"]);

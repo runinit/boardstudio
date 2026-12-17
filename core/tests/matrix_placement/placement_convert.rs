@@ -129,11 +129,13 @@ fn curved_key_world_move_changes_only_its_independent_offset() {
 #[test]
 fn named_row_shift_carries_later_keys_without_changing_offsets() {
     let (mut engine, _, before) = fixture(3, 2);
-    let operation: EditOperation = serde_json::from_value(serde_json::json!(
-        { "kind": "set-matrix-placement", "matrixId": "main",
-            "change": { "kind": "row-shift", "row": 1, "value": { "x": 4.0, "y": -3.0 } } }
-    ))
-    .unwrap();
+    let operation = EditOperation::SetMatrixPlacement {
+        matrix_id: "main".into(),
+        change: MatrixPlacementChange::RowShift {
+            row: 1,
+            value: Vec2 { x: 4.0, y: -3.0 },
+        },
+    };
     let (changed, after) = commit_edit(&mut engine, &before, operation);
     for row in 0..3 {
         for column in 0..2 {
@@ -230,20 +232,29 @@ fn named_spread_padding_and_bends_preserve_independent_values_and_identity() {
     let (_, spread) = wire_placement(
         &mut engine,
         &before,
-        serde_json::json!({"kind":"column-spread","column":1,"value":23.0}),
+        MatrixPlacementChange::ColumnSpread {
+            column: 1,
+            value: Some(23.0),
+        },
     );
     assert_eq!(at(&spread, &member("main", 0, 1)), Vec2 { x: 23.0, y: 0.0 });
     assert_eq!(at(&spread, &member("main", 0, 2)), Vec2 { x: 42.0, y: 0.0 });
     let (_, padded) = wire_placement(
         &mut engine,
         &spread,
-        serde_json::json!({"kind":"row-padding","row":1,"value":7.0}),
+        MatrixPlacementChange::RowPadding {
+            row: 1,
+            value: Some(7.0),
+        },
     );
     assert_eq!(at(&padded, &member("main", 2, 0)), Vec2 { x: 0.0, y: 26.0 });
     let (_, bent) = wire_placement(
         &mut engine,
         &padded,
-        serde_json::json!({"kind":"row-bend","row":1,"value":90.0}),
+        MatrixPlacementChange::RowBend {
+            row: 1,
+            value: 90.0,
+        },
     );
     assert!(close(
         at(&bent, &member("main", 2, 0)),
@@ -252,7 +263,11 @@ fn named_spread_padding_and_bends_preserve_independent_values_and_identity() {
     let (_, shifted) = wire_placement(
         &mut engine,
         &bent,
-        serde_json::json!({"kind":"key-shift","row":1,"column":0,"value":{"x":3.0,"y":2.0}}),
+        MatrixPlacementChange::KeyShift {
+            row: 1,
+            column: 0,
+            value: Vec2 { x: 3.0, y: 2.0 },
+        },
     );
     assert!(close(
         at(&shifted, &member("main", 2, 0)),
@@ -265,7 +280,11 @@ fn named_spread_padding_and_bends_preserve_independent_values_and_identity() {
     let (_, turned) = wire_placement(
         &mut engine,
         &shifted,
-        serde_json::json!({"kind":"key-bend","row":1,"column":0,"value":90.0}),
+        MatrixPlacementChange::KeyBend {
+            row: 1,
+            column: 0,
+            value: 90.0,
+        },
     );
     assert!(close(
         at(&turned, &member("main", 2, 0)),
@@ -281,14 +300,21 @@ fn named_spread_padding_and_bends_preserve_independent_values_and_identity() {
     let (unchanged, same) = wire_placement(
         &mut engine,
         &turned,
-        serde_json::json!({"kind":"key-bend","row":1,"column":0,"value":90.0}),
+        MatrixPlacementChange::KeyBend {
+            row: 1,
+            column: 0,
+            value: 90.0,
+        },
     );
     assert_eq!(same, turned);
     assert!(unchanged.changed_ids.is_empty());
     let (_, defaulted) = wire_placement(
         &mut engine,
         &same,
-        serde_json::json!({"kind":"column-spread","column":1,"value":null}),
+        MatrixPlacementChange::ColumnSpread {
+            column: 1,
+            value: None,
+        },
     );
     assert_eq!(defaulted.matrices[0].column_layout[1].spread, None);
     assert_eq!(

@@ -241,17 +241,14 @@ pub struct CompiledFootprint {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
 pub struct FootprintCompileJob {
     pub id: String,
     pub definition: PartDefinition,
     pub side: Side,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "kebab-case"))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ArtifactErrorCode {
     ParseError,
     Validation,
@@ -261,9 +258,8 @@ pub enum ArtifactErrorCode {
     Internal,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ArtifactError {
     pub code: ArtifactErrorCode,
     pub message: String,
@@ -290,24 +286,14 @@ impl ArtifactError {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
 pub struct FootprintPatch {
-    #[cfg_attr(
-        feature = "wire-json",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
     pub footprint_name: Option<String>,
-    #[cfg_attr(feature = "wire-json", serde(skip_serializing_if = "Option::is_none"))]
     pub reference: Option<String>,
-    #[cfg_attr(feature = "wire-json", serde(skip_serializing_if = "Option::is_none"))]
     pub value: Option<String>,
-    #[cfg_attr(feature = "wire-json", serde(skip_serializing_if = "Option::is_none"))]
     pub placement: Option<Pose2>,
     pub side: Side,
     pub pad_nets: BTreeMap<String, (u32, String)>,
     pub uuid_scope: String,
-    #[cfg_attr(feature = "wire-json", serde(default))]
     pub model_forms: Vec<String>,
 }
 
@@ -331,29 +317,17 @@ pub enum ExportTarget {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
 pub struct ArtifactFile {
     pub filename: String,
     pub content: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
 pub struct ExportArtifact {
     pub snapshot_token: String,
     pub revision: u64,
     pub files: Vec<ArtifactFile>,
-    #[cfg_attr(
-        feature = "wire-json",
-        serde(default, skip_serializing_if = "Vec::is_empty")
-    )]
     pub skipped_utilities: Vec<String>,
-    #[cfg_attr(
-        feature = "wire-json",
-        serde(default, skip_serializing_if = "Vec::is_empty")
-    )]
     pub diagnostics: Vec<String>,
 }
 

@@ -643,7 +643,10 @@ fn editing_current_matrix_preserves_member_ids_coordinates_and_nets() {
     let updated = core
         .commit(
             0,
-            serde_json::from_value(json!({"kind":"set-matrix", "matrix":matrix})).unwrap(),
+            EditOperation::SetMatrix {
+                matrix,
+                definitions: None,
+            },
         )
         .unwrap()
         .document;

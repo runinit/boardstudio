@@ -1,5 +1,7 @@
-use crate::support::fixture::{apply_json, open_json, redo_json, snapshot_json, undo_json};
+use crate::support::fixture::{apply_command, open_json, redo_json, snapshot_json, undo_json};
 use crate::support::session::resolve_case;
+use boardstudio_core::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+use boardstudio_core::model::{EditCommand, EditOperation, EditPhase};
 use boardstudio_core::{CoreEngine, model::ProjectDoc};
 use serde_json::{Value, json};
 
@@ -22,10 +24,24 @@ fn contours() -> Value {
 fn configuration_is_undoable_persistent_and_resolution_is_stateless() {
     let mut engine = CoreEngine::new();
     open_json(&mut engine, &document()).expect("mechanical document opens");
-    let changed = apply_json(
+    let changed = apply_command(
         &mut engine,
         // Ticket 37: raw SetMechanical is deleted; Enable is the live typed establish.
-        &json!({"baseRevision":0,"transactionId":"configure","phase":"commit","targetIds":[],"operation":{"kind":"apply-mechanical-edit","edit":{"target":{"kind":"board","boardId":"board"},"change":"enable"}}}),
+        EditCommand {
+            base_revision: 0,
+            transaction_id: "configure".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![],
+            operation: EditOperation::ApplyMechanicalEdit {
+                edit: Box::new(MechanicalEdit {
+                    target: MechanicalTarget::Board {
+                        board_id: "board".into(),
+                    },
+                    change: MechanicalChange::Enable,
+                    mounting_hole: None,
+                }),
+            },
+        },
     )
     .expect("mechanical enable commits");
     let established = changed["document"]["mechanical"].clone();

@@ -7,6 +7,10 @@ use crate::support::session::{
     commit_to, snapshot_doc,
 };
 use boardstudio_core::CoreEngine;
+use boardstudio_core::electrical::ElectricalMode;
+use boardstudio_core::model::{
+    EditOperation, HalfExceptionState, Matrix, MatrixPlacementChange, Part, Vec2,
+};
 use serde_json::{Value, json};
 
 fn baseline() -> Value {
@@ -48,9 +52,14 @@ fn set_wiring(
         id,
         revision,
         &["board"],
-        json!({
-            "kind":"set-wiring-mode","boardId":"board","mode":mode
-        }),
+        EditOperation::SetWiringMode {
+            board_id: "board".into(),
+            mode: if mode == "direct" {
+                ElectricalMode::Direct
+            } else {
+                ElectricalMode::Matrix
+            },
+        },
     )
 }
 
@@ -176,23 +185,30 @@ fn rigid_column_translation_uses_steps_under_bend_and_preserves_other_columns() 
     matrix["columns"] = json!(3);
     matrix["columnLayout"] = json!([{"splay": 12.0}, {"rotation": 18.0}]);
     matrix["rowLayout"] = json!([{"bend": 30.0}]);
-    let mut accepted = fixture::commit_json(
+    let mut accepted = fixture::commit_op(
         &mut engine,
         "setup",
         0,
         &[],
-        json!({"kind":"set-matrix","matrix":matrix}),
+        EditOperation::SetMatrix {
+            matrix: serde_json::from_value::<Matrix>(matrix).expect("matrix fixture"),
+            definitions: None,
+        },
     )
     .expect("setup");
     for column in 0..3 {
-        let edited = fixture::commit_json(
+        let edited = fixture::commit_op(
             &mut engine,
             "align",
             accepted["document"]["revision"].as_u64().unwrap(),
             &[],
-            json!({"kind":"set-matrix-placement","matrixId":"matrix", "change":{
-                "kind":"column-translation", "column":column, "delta":{"x":3.0,"y":4.0}
-            }}),
+            EditOperation::SetMatrixPlacement {
+                matrix_id: "matrix".into(),
+                change: MatrixPlacementChange::ColumnTranslation {
+                    column,
+                    delta: Vec2 { x: 3.0, y: 4.0 },
+                },
+            },
         )
         .expect("align");
         for row in 0..2 {
@@ -231,12 +247,15 @@ fn explicit_steps_survive_pitch_edits_and_compaction_drops_only_removed_records(
     matrix["columnLayout"] = json!([{}, {"spread": -5.0, "stagger": 2.0}, {"spread": 30.0}]);
     matrix["rowLayout"] = json!([{}, {"padding": 0.0}, {"padding": -4.0}]);
     let set = |engine: &mut CoreEngine, revision: u64, matrix: Value| {
-        fixture::commit_json(
+        fixture::commit_op(
             engine,
             "steps",
             revision,
             &[],
-            json!({"kind":"set-matrix","matrix":matrix}),
+            EditOperation::SetMatrix {
+                matrix: serde_json::from_value::<Matrix>(matrix).expect("matrix fixture"),
+                definitions: None,
+            },
         )
         .expect("steps")
     };
@@ -270,12 +289,15 @@ fn explicit_steps_survive_pitch_edits_and_compaction_drops_only_removed_records(
     matrix["columns"] = json!(4);
     let grown = set(&mut engine, 3, matrix);
     assert_eq!(key(&grown, 2, 2), json!({"x":35.0,"y":52.0}));
-    let compacted = fixture::commit_json(
+    let compacted = fixture::commit_op(
         &mut engine,
         "remove-first-column",
         4,
         &[],
-        json!({"kind":"remove-matrix-column","matrixId":"matrix","column":0}),
+        EditOperation::RemoveMatrixColumn {
+            matrix_id: "matrix".into(),
+            column: 0,
+        },
     )
     .expect("remove-first-column");
     assert!(
@@ -297,12 +319,15 @@ fn incompatible_and_malformed_format_inputs_refuse_and_preserve_history() {
     for route in ["open", "replace"] {
         let mut engine = CoreEngine::new();
         open_json(&mut engine, &baseline()).expect("open");
-        let committed = fixture::commit_json(
+        let committed = fixture::commit_op(
             &mut engine,
             "wiring",
             0,
             &[],
-            json!({"kind":"set-wiring-mode","boardId":"board","mode":"direct"}),
+            EditOperation::SetWiringMode {
+                board_id: "board".into(),
+                mode: ElectricalMode::Direct,
+            },
         )
         .expect("wiring");
         assert_eq!(committed["scene"]["revision"], 1);
@@ -341,12 +366,12 @@ fn incompatible_and_malformed_format_inputs_refuse_and_preserve_history() {
             let reply = if route == "open" {
                 open_json(&mut engine, &candidate)
             } else {
-                fixture::commit_json(
+                fixture::replace_json(
                     &mut engine,
                     "refused",
                     accepted["revision"].as_u64().unwrap(),
                     &[],
-                    json!({"kind":"replace-document","document":candidate}),
+                    &candidate,
                 )
             };
             assert_refused(&reply, explanation);
@@ -397,12 +422,12 @@ fn duplicate_identity_is_rejected_on_open_and_replacement() {
         open_json(&mut engine, &baseline()).expect("open");
         let accepted = snapshot_doc(&mut engine);
         candidate["revision"] = accepted["revision"].clone();
-        let reply = fixture::commit_json(
+        let reply = fixture::replace_json(
             &mut engine,
             "replace",
             accepted["revision"].as_u64().unwrap(),
             &[],
-            json!({"kind":"replace-document","document":candidate}),
+            &candidate,
         );
         assert_refused(&reply, "Duplicate");
         assert_eq!(
@@ -656,8 +681,8 @@ fn non_finite_evaluated_layouts_and_empty_ownership_are_refused() {
     }
 }
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> Result<Value, String> {
-    fixture::commit_json(engine, "probe", revision, &[], operation)
+fn edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> Result<Value, String> {
+    fixture::commit_op(engine, "probe", revision, &[], operation)
 }
 
 #[test]
@@ -677,7 +702,15 @@ fn edits_that_orphan_an_anchor_or_empty_a_layout_are_refused_atomically() {
     shrunk["partIds"] = json!(["a"]);
     // Ticket 19: shrinking detaches dependants with their frame instead of
     // refusing. The anchor never retargets the new key at the old coordinate.
-    edit(&mut engine, 0, json!({"kind":"set-matrix","matrix":shrunk})).expect("detach");
+    edit(
+        &mut engine,
+        0,
+        EditOperation::SetMatrix {
+            matrix: serde_json::from_value::<Matrix>(shrunk).expect("matrix fixture"),
+            definitions: None,
+        },
+    )
+    .expect("detach");
     let detached = snapshot_doc(&mut engine);
     assert_eq!(detached["matrices"][1]["anchor"], json!(null));
     assert_eq!(
@@ -697,7 +730,10 @@ fn edits_that_orphan_an_anchor_or_empty_a_layout_are_refused_atomically() {
         &edit(
             &mut engine,
             1,
-            json!({"kind":"set-matrix","matrix":unowned}),
+            EditOperation::SetMatrix {
+                matrix: serde_json::from_value::<Matrix>(unowned).expect("matrix fixture"),
+                definitions: None,
+            },
         ),
         "anchor target missing is missing",
     );
@@ -828,7 +864,10 @@ fn oversized_matrices_are_refused_atomically_on_open_edit_and_draft_projection()
         let reply = edit(
             &mut engine,
             0,
-            json!({"kind":"set-matrix","matrix":matrix.clone()}),
+            EditOperation::SetMatrix {
+                matrix: serde_json::from_value::<Matrix>(matrix.clone()).expect("matrix fixture"),
+                definitions: None,
+            },
         );
         assert_refused(&reply, DIMENSION_REFUSAL);
         assert_eq!(
@@ -861,7 +900,14 @@ fn cells_beyond_the_matrix_dimensions_are_refused_by_set_matrix() {
         {"row":0,"column":0,"enabled":true},
         {"row":0,"column":1,"enabled":true}
     ]);
-    let reply = edit(&mut engine, 0, json!({"kind":"set-matrix","matrix":matrix}));
+    let reply = edit(
+        &mut engine,
+        0,
+        EditOperation::SetMatrix {
+            matrix: serde_json::from_value::<Matrix>(matrix).expect("matrix fixture"),
+            definitions: None,
+        },
+    );
     assert_refused(&reply, "Matrix cells exceed dimensions");
     assert_eq!(snapshot_doc(&mut engine), accepted);
 }
@@ -878,18 +924,18 @@ fn retired_fields_and_socket_tags_are_refused_at_typed_boundaries() {
     assert_refused(&open_json(&mut engine, &with_scripts), "scripts");
     assert_eq!(snapshot_doc(&mut engine), accepted);
 
+    // The retired wire-only `itemKind` field has no typed form; the typed
+    // boundary refuses a half exception for an unknown pair instead.
     let reply = edit(
         &mut engine,
         0,
-        json!({
-            "kind": "set-half-exception",
-            "pairId": "pair",
-            "mirrorId": "part",
-            "itemKind": "part",
-            "state": "local"
-        }),
+        EditOperation::SetHalfException {
+            pair_id: "pair".into(),
+            mirror_id: "part".into(),
+            state: HalfExceptionState::Local,
+        },
     );
-    assert_refused(&reply, "itemKind");
+    assert_refused(&reply, "Unknown mirror pair");
     assert_eq!(snapshot_doc(&mut engine), accepted);
 
     for retired_socket in [json!("mill-max-low"), json!("pin-header")] {
@@ -898,31 +944,31 @@ fn retired_fields_and_socket_tags_are_refused_at_typed_boundaries() {
         assert_refused(&open_json(&mut engine, &with_socket_open), "invalid socket");
         assert_eq!(snapshot_doc(&mut engine), accepted);
 
-        let reply = edit(
-            &mut engine,
-            0,
-            json!({
-                "kind": "add-part",
-                "part": {
-                    "id": "part-retired-socket",
-                    "definitionId": "def",
-                    "reference": "SW99",
-                    "pose": {"at": {"x": 100.0, "y": 100.0}, "rotation": 0.0},
-                    "side": "front",
-                    "properties": {"socket": retired_socket}
+        let reply = match serde_json::from_value::<Part>(json!({
+            "id": "part-retired-socket",
+            "definitionId": "def",
+            "reference": "SW99",
+            "pose": {"at": {"x": 100.0, "y": 100.0}, "rotation": 0.0},
+            "side": "front",
+            "properties": {"socket": retired_socket}
+        })) {
+            Ok(part) => edit(
+                &mut engine,
+                0,
+                EditOperation::AddPart {
+                    part,
+                    board_id: Some("board".into()),
+                    definition: None,
+                    layout_id: None,
                 },
-                "boardId": "board"
-            }),
-        );
+            ),
+            Err(error) => Err(error.to_string()),
+        };
         assert_refused(&reply, "invalid socket");
         assert_eq!(snapshot_doc(&mut engine), accepted);
 
         assert_refused(
-            &edit(
-                &mut engine,
-                0,
-                json!({"kind": "replace-document", "document": with_socket_open}),
-            ),
+            &fixture::replace_json(&mut engine, "probe", 0, &[], &with_socket_open),
             "invalid socket",
         );
         assert_eq!(snapshot_doc(&mut engine), accepted);

@@ -87,10 +87,14 @@ in their production dependency trees.
 Production builds of the page and runtime depend directly on split core
 crates. The page uses `boardstudio-model`, and runtime uses
 `boardstudio-core-artifact` and `boardstudio-core-engine` directly. The page
-suite uses the `boardstudio_core` facade as a dev dependency. The `wire-json`
-feature now only enables serde derives used by the `artifact_request` example
-and tests; production code calls typed entry points (`CoreEngine` methods and
-`boardstudio_core_artifact::artifact::*`) directly, and portable `.bsproj`
+suite uses the `boardstudio_core` facade as a dev dependency. There is no
+`wire-json` feature: edit operations are typed values exchanged in-process
+(`CoreEngine` methods and `boardstudio_core_artifact::artifact::*`), never
+serialized, and their tests construct them directly. The three-operation
+`artifact_request` example remains the Python importer boundary
+(import-footprint, extract-mechanical, import-module-board); it parses
+requests as JSON values and replies with typed results, which is why
+`ArtifactError` keeps unconditional serde derives. Portable `.bsproj`
 archive packing/unpacking uses the typed
 `boardstudio_core_engine::archive::{pack_project, pack_files, unpack_project}`.
 

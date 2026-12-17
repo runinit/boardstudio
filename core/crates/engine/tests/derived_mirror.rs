@@ -339,14 +339,24 @@ fn derived_board_geometry_edits_refuse_without_publishing() {
     let mut engine = CoreEngine::new();
     let opened = engine.open(document());
     let (original, _) = accepted(opened);
-    let candidate = json!({"kind":"edit","id":"outline","command":{
-        "baseRevision":original.revision,"transactionId":"outline","phase":"commit","targetIds":[],
-        "operation":{"kind":"apply-outline-edit","edit":{
-            "target":{"kind":"board","boardId":"destination"},"change":{"set-margin":{"margin":4}},
-            "seed":1
-        }}
-    }});
-    let command: EditCommand = serde_json::from_value(candidate["command"].clone()).unwrap();
+    let command = EditCommand {
+        base_revision: original.revision,
+        transaction_id: "outline".into(),
+        phase: EditPhase::Commit,
+        target_ids: vec![],
+        operation: EditOperation::ApplyOutlineEdit {
+            edit: Box::new(boardstudio_model::outline_edit::OutlineEdit {
+                target: boardstudio_model::outline_edit::OutlineEditTarget::Board {
+                    board_id: "destination".into(),
+                },
+                change: boardstudio_model::outline_edit::OutlineChange::SetMargin {
+                    margin: 4.0,
+                },
+                seed: 1,
+                reviewed: None,
+            }),
+        },
+    };
     let refusal = engine.apply_edit(command).unwrap_err();
     assert!(refusal.contains("edit source"));
     let (snapshot, _) = accepted(engine.snapshot());

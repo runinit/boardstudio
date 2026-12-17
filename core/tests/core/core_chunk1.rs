@@ -271,10 +271,10 @@ fn deleting_matrix_row_preserves_surviving_part_and_binding_identity() {
         },
     );
     engine.open(doc).unwrap();
-    let operation = serde_json::from_value(
-        serde_json::json!({"kind":"remove-matrix-row","matrixId":"main","row":1}),
-    )
-    .expect("Core must remove a row rather than only shrink the last row");
+    let operation = EditOperation::RemoveMatrixRow {
+        matrix_id: "main".into(),
+        row: 1,
+    };
     let (_, doc) = commit(&mut engine, 1, operation);
     assert_eq!(doc.matrices[0].rows, 2);
     let survivor = doc

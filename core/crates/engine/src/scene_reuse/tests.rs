@@ -660,14 +660,19 @@ fn stagger_preview_commit_and_invalidation_match_cold_projection() {
     assert_eq!(document.revision, 5);
     assert_eq!(document.matrices[0].column_layout[1].stagger, 1.5);
 
-    let copy: EditOperation = serde_json::from_value(serde_json::json!({
-        "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "board", "boardId": "main"},
-            "change": {"copy": {"version_id": "fixed", "name": "Fixed outline"}},
-            "seed": 1, "reviewed": null
-        }
-    }))
-    .unwrap();
+    let copy = EditOperation::ApplyOutlineEdit {
+        edit: Box::new(boardstudio_model::outline_edit::OutlineEdit {
+            target: boardstudio_model::outline_edit::OutlineEditTarget::Board {
+                board_id: "main".into(),
+            },
+            change: boardstudio_model::outline_edit::OutlineChange::Copy {
+                version_id: "fixed".into(),
+                name: "Fixed outline".into(),
+            },
+            seed: 1,
+            reviewed: None,
+        }),
+    };
     let Ok(EditOutcome::Committed(CommittedScene {
         scene: fixed,
         document: saved,

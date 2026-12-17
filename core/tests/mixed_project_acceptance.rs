@@ -8,8 +8,12 @@ use boardstudio_core::CoreEngine;
 use boardstudio_core::archive;
 use boardstudio_core::artifact::kicad;
 use boardstudio_core::firmware::FirmwareRequest;
-use boardstudio_core::model::{CaseAssemblyIR, PrepareExportRequest};
+use boardstudio_core::model::{
+    CaseAssemblyIR, EditCommand, EditOperation, EditPhase, Matrix, ModuleDefinition,
+    PartDefinition, Pose2, PrepareExportRequest, Side, Vec2,
+};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const THQ_LIBRARY: &str = include_str!("../../catalogue/parts/imported-parts.json");
 const VIK_LIBRARY: &str = include_str!("../../catalogue/modules/imported-modules.json");
@@ -106,11 +110,22 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
     let tactile = thq_definition("thqwgd001:c-2pin-reversible");
     replacement["cells"][1]["definitionId"] = json!(tactile["id"]);
     replacement["cells"][1]["variant"] = json!(tactile["id"]);
-    let replaced = fixture::apply_json(
+    let replaced = fixture::apply_command(
         &mut engine,
-        &json!({"baseRevision":opened["document"]["revision"],"transactionId":"mixed/replace-matrix","phase":"commit","targetIds":["matrix"],
-            "operation":{"kind":"set-matrix","matrix":replacement,"definitions":[tactile]}
-        }),
+        EditCommand {
+            base_revision: opened["document"]["revision"].as_u64().unwrap(),
+            transaction_id: "mixed/replace-matrix".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec!["matrix".into()],
+            operation: EditOperation::SetMatrix {
+                matrix: serde_json::from_value::<Matrix>(replacement)
+                    .expect("replacement matrix fixture"),
+                definitions: Some(
+                    serde_json::from_value::<Vec<PartDefinition>>(json!([tactile]))
+                        .expect("tactile definition fixture"),
+                ),
+            },
+        },
     )
     .expect("matrix replace commits");
     assert!(
@@ -123,11 +138,26 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
     assert_eq!(replaced["document"]["modules"].as_array().unwrap().len(), 3);
 
     let haptic = import_haptic();
-    let embedded = fixture::apply_json(
+    let embedded = fixture::apply_command(
         &mut engine,
-        &json!({"baseRevision":replaced["document"]["revision"],"transactionId":"mixed/embed-haptic","phase":"commit","targetIds":["embedded/haptic"],
-            "operation":{"kind":"embed-module-circuit","id":"embedded/haptic","definition":haptic,"hostBoardId":"host","pose":{"at":{"x":10,"y":30},"rotation":0},"side":"front","joins":{}}
-        }),
+        EditCommand {
+            base_revision: replaced["document"]["revision"].as_u64().unwrap(),
+            transaction_id: "mixed/embed-haptic".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec!["embedded/haptic".into()],
+            operation: EditOperation::EmbedModuleCircuit {
+                id: "embedded/haptic".into(),
+                definition: serde_json::from_value::<ModuleDefinition>(haptic)
+                    .expect("haptic definition fixture"),
+                host_board_id: "host".into(),
+                pose: Pose2 {
+                    at: Vec2 { x: 10.0, y: 30.0 },
+                    rotation: 0.0,
+                },
+                side: Side::Front,
+                joins: BTreeMap::new(),
+            },
+        },
     )
     .expect("haptic embed commits");
     let document = &embedded["document"];

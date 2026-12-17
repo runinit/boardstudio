@@ -7,12 +7,12 @@
 //! be at the current integrated format version.
 use crate::support::fixture::{self, outline_snapshot as accepted, scene};
 use boardstudio_core::archive::{ArchiveAssetBuffer, ArchiveEntry};
-use boardstudio_core::model::{ProjectDoc, SceneDelta};
+use boardstudio_core::model::{EditOperation, ProjectDoc, SceneDelta};
+use boardstudio_core::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
 use boardstudio_core::{CoreEngine, archive, document_format};
 use sha2::{Digest, Sha256};
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: &serde_json::Value) -> SceneDelta {
-    let operation = serde_json::from_value(operation.clone()).expect("outline command contract");
+fn edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> SceneDelta {
     scene(engine.commit_edit(fixture::commit(
         "outline-edit",
         "outline-edit",
@@ -55,24 +55,36 @@ fn stored_document() -> (String, Vec<ArchiveAssetBuffer>, Vec<Vec<u8>>) {
     let linked = edit(
         &mut engine,
         opened.revision,
-        &serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "refined", "name": "Linked refinement"}},
-                "seed": 31, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "refined".into(),
+                    name: "Linked refinement".into(),
+                },
+                seed: 31,
+                reviewed: None,
+            }),
+        },
     );
     edit(
         &mut engine,
         linked.revision,
-        &serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "edited", "name": "Edited outline"}},
-                "seed": 32, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "edited".into(),
+                    name: "Edited outline".into(),
+                },
+                seed: 32,
+                reviewed: None,
+            }),
+        },
     );
     let mut stored = serde_json::to_value(accepted(&mut engine)).unwrap();
     let versions = stored["boardOutlines"][0]["versions"]
