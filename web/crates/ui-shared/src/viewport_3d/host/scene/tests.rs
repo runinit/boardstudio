@@ -498,10 +498,14 @@ fn battery_scene_with(
             "revision": 1,
             "case": { "revision": 1, "bodies": [] },
             "stack": [{ "id": "battery", "z": -4.6, "thickness": 3.0 }],
+            "gasketSupports": [],
+            "gasketTracks": [],
+            "generatedHardware": [],
             "suggestedMounts": [],
             "nominalPlateContours": [],
             "plateContours": [],
-            "diagnostics": []
+            "diagnostics": [],
+            "generationBlocked": false
         }))
         .unwrap();
     assembly.battery = Some(battery);

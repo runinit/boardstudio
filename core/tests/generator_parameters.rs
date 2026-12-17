@@ -537,7 +537,7 @@ fn saved_flipped_and_board_export_documents_validate_generator_jobs() {
     );
     let mut mechanical = query::rigid_mechanical("synthetic-board", 3.5);
     mechanical["closureMounts"] = json!([
-        {"id":"synthetic-closure-hole","at":{"x":8,"y":6},"kind":"hole","holeDiameter":2.2}
+        {"closureKind":"screw","id":"synthetic-closure-hole","at":{"x":8,"y":6},"kind":"hole","holeDiameter":2.2}
     ]);
     doc.mechanical = Some(serde_json::from_value(mechanical).expect("synthetic mechanical inputs"));
     doc.hardware = Some(serde_json::from_value(json!({

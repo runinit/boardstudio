@@ -1597,11 +1597,11 @@ mod open_regression_tests {
         if generator_backed {
             let mut config: MechanicalConfiguration = serde_json::from_value(serde_json::json!({
                 "boardId": "demo-board", "method": "printed",
-                "architecture": {"kind": "rigid"},
+                "architecture": {"kind": "rigid", "integratedPlateFrame": false, "bottomStyle": "shell", "middleFrame": false},
                 "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
                 "bottomFoamThickness": 0.5,
                 "bottomThickness": 2.0, "plateToPcb": 3.5,
-                "wallThickness": 2.0, "clearance": 0.2, "profiles": []
+                "wallThickness": 2.0, "clearance": 0.2, "mounts": [], "profiles": []
             }))
             .unwrap();
             config.architecture = EnclosureArchitecture::floating_pcb_gasket_default();

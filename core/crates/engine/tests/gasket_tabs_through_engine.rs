@@ -53,10 +53,10 @@ fn document() -> ProjectDoc {
     }]);
     value["mechanical"] = json!({
         "boardId":"board","method":"printed",
-        "architecture":{"kind":"tray"},"plateThickness":1.5,
+        "architecture":{"kind":"tray","profile":"recessed"},"plateThickness":1.5,
         "plateFoamThickness":1.0,"pcbThickness":1.6,"bottomFoamThickness":0.5,
         "bottomThickness":2.0,"plateToPcb":3.5,
-        "wallThickness":2.0,"clearance":0.2,"profiles":[]
+        "wallThickness":2.0,"clearance":0.2,"mounts":[],"profiles":[]
     });
     serde_json::from_value(value).unwrap()
 }

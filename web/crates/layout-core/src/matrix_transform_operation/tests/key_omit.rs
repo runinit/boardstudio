@@ -69,7 +69,10 @@ pub(super) fn pair_doc() -> ProjectDoc {
             "constructionSource": "s",
             "mapping": {"at": {"x": 200.0, "y": 0.0}, "rotation": 0.0},
             "construction": {
-                "method": "printed", "architecture": {"kind": "rigid"},
+                "method": "printed", "architecture": {
+                    "kind": "rigid", "integratedPlateFrame": false,
+                    "bottomStyle": "shell", "middleFrame": false
+                },
                 "plateThickness": 1.5,
                 "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
                 "bottomThickness": 2.0, "plateToPcb": 3.5,

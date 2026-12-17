@@ -709,10 +709,14 @@ mod tests {
             "revision": 1,
             "case": { "revision": 1, "bodies": [] },
             "stack": [],
+            "gasketSupports": [],
+            "gasketTracks": [],
+            "generatedHardware": [],
             "suggestedMounts": [],
             "nominalPlateContours": [],
             "plateContours": [],
-            "diagnostics": []
+            "diagnostics": [],
+            "generationBlocked": false
         }))
         .expect("empty MechanicalAssembly parses")
     }

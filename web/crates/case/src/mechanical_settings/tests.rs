@@ -1109,8 +1109,9 @@ mod render_tests {
         ];
         let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
             "revision": 1, "case": { "revision": 1, "bodies": [] },
-            "stack": [], "suggestedMounts": [], "nominalPlateContours": [],
-            "plateContours": [], "diagnostics": []
+            "stack": [], "gasketSupports": [], "gasketTracks": [], "generatedHardware": [],
+            "suggestedMounts": [], "nominalPlateContours": [],
+            "plateContours": [], "diagnostics": [], "generationBlocked": false
         }))
         .unwrap();
         assembly.part_descriptors = descriptors;

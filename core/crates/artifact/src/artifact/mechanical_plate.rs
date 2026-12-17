@@ -104,7 +104,7 @@ mod tests {
         let mut doc = ProjectDoc::empty("plate-test", "Plate test");
         doc.boards.push(serde_json::from_value(serde_json::json!({"id":"board","name":"Board","outlineIds":[],"partIds":[],"netIds":[],"thickness":1.6,"traces":[],"vias":[]})).unwrap());
         doc.mechanical = Some(serde_json::from_value(serde_json::json!({
-            "boardId":"board","method":"pcb-fr4","architecture":{"kind":"rigid"},"plateThickness":1.5,
+            "boardId":"board","method":"pcb-fr4","architecture":{"kind":"rigid","integratedPlateFrame":false,"bottomStyle":"shell","middleFrame":false},"plateThickness":1.5,
             "plateFoamThickness":0,"pcbThickness":1.6,"bottomFoamThickness":0,
             "bottomThickness":2,"plateToPcb":3.5,"wallThickness":2,
             "clearance":0.2,"profiles":[],"mounts":[{"id":"mount","at":{"x":4,"y":4},"kind":"hole","holeDiameter":2.2,"bossDiameter":5}]

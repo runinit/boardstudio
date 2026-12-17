@@ -159,10 +159,14 @@ fn mechanical_rows_group_by_body_role_and_preserve_stable_ids() {
             { "id": "pcb", "z": 0.0, "thickness": 1.6 },
             { "id": "battery", "z": -3.0, "thickness": 2.5 }
         ],
+        "gasketSupports": [],
+        "gasketTracks": [],
+        "generatedHardware": [],
         "suggestedMounts": [],
         "nominalPlateContours": [],
         "plateContours": [],
-        "diagnostics": []
+        "diagnostics": [],
+        "generationBlocked": false
     }))
     .expect("assembly parses");
     assembly.part_descriptors = vec![

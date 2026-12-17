@@ -2710,12 +2710,19 @@ mod exterior_tests {
             cy_clear.diagnostics
         );
 
-        // 4. Backward-compatible old v10 JSON document read omitting maxHeightMm / undersidePurpose / purpose.
-        let mut legacy_json = serde_json::to_value(ProjectDoc::empty("legacy", "Legacy")).unwrap();
-        legacy_json["mechanical"] = serde_json::json!({
+        // 4. Optional v10 extension fields (maxHeightMm / undersidePurpose) default when omitted,
+        // while required core fields reject shorthand JSON.
+        let mut canonical_json =
+            serde_json::to_value(ProjectDoc::empty("legacy", "Legacy")).unwrap();
+        canonical_json["mechanical"] = serde_json::json!({
             "boardId": "board",
             "method": "printed",
-            "architecture": { "kind": "rigid" },
+            "architecture": {
+                "kind": "rigid",
+                "integratedPlateFrame": false,
+                "bottomStyle": "shell",
+                "middleFrame": false
+            },
             "plateThickness": 1.5,
             "plateFoamThickness": 0.5,
             "pcbThickness": 1.6,
@@ -2724,6 +2731,7 @@ mod exterior_tests {
             "plateToPcb": 3.5,
             "wallThickness": 2.0,
             "clearance": 0.3,
+            "mounts": [],
             "profiles": [{
                 "definitionId": "legacy-part",
                 "source": "legacy",
@@ -2731,20 +2739,33 @@ mod exterior_tests {
                 "plateToPcb": 3.5
             }]
         });
-        let legacy_doc: ProjectDoc = serde_json::from_value(legacy_json)
-            .expect("legacy v10 doc deserializes without new fields");
-        let legacy_mech = legacy_doc.mechanical.unwrap();
-        assert!(legacy_mech.exterior_profile.max_height_mm.is_none());
-        assert!(legacy_mech.profiles[0].underside_purpose.is_none());
-        let legacy_keepout: LiveKeepout = serde_json::from_value(serde_json::json!({
+        let loaded_doc: ProjectDoc = serde_json::from_value(canonical_json)
+            .expect("canonical doc deserializes without optional fields");
+        let loaded_mech = loaded_doc.mechanical.unwrap();
+        assert!(loaded_mech.exterior_profile.max_height_mm.is_none());
+        assert!(loaded_mech.profiles[0].underside_purpose.is_none());
+        assert!(
+            serde_json::from_value::<LiveKeepout>(serde_json::json!({
+                "owner": "P1",
+                "kind": "component",
+                "points": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
+                "bounds": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
+                "zRange": [-3.0, -1.6]
+            }))
+            .is_err(),
+            "LiveKeepout omitting purpose and courtyardOnly must fail"
+        );
+        let keepout: LiveKeepout = serde_json::from_value(serde_json::json!({
             "owner": "P1",
             "kind": "component",
+            "purpose": {"kind": "protected"},
             "points": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
             "bounds": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
-            "zRange": [-3.0, -1.6]
+            "zRange": [-3.0, -1.6],
+            "courtyardOnly": false
         }))
-        .expect("legacy LiveKeepout deserializes without purpose");
-        assert_eq!(legacy_keepout.purpose, ObstaclePurpose::Protected);
+        .expect("canonical LiveKeepout deserializes");
+        assert_eq!(keepout.purpose, ObstaclePurpose::Protected);
     }
 
     #[test]

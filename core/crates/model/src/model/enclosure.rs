@@ -121,7 +121,6 @@ pub enum CaseClosureSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hardware_id: Option<String>,
         /// Complete screw/insert dimensions; boxed to keep `CaseClosureSpec` compact.
-        #[serde(default = "default_screw_hardware")]
         hardware: Box<InternalClosureHardware>,
     },
     /// Cherish-75-style magnetic closure pockets + interlocking step lip.
@@ -159,16 +158,12 @@ pub enum CaseClosureSpec {
     },
 }
 
-fn default_screw_hardware() -> Box<InternalClosureHardware> {
-    Box::new(InternalClosureHardware::default_m2())
-}
-
 impl CaseClosureSpec {
     /// Default outboard screw closure with the curated M2 heat-set hardware.
     pub fn default_screws() -> Self {
         Self::Screws {
             hardware_id: None,
-            hardware: default_screw_hardware(),
+            hardware: Box::new(InternalClosureHardware::default_m2()),
         }
     }
 
@@ -306,7 +301,7 @@ pub enum ClosureMountKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClosureMount {
-    #[serde(default, rename = "closureKind")]
+    #[serde(rename = "closureKind")]
     pub kind: ClosureMountKind,
     /// Case region a generated gasket closure belongs to; `None` for hand-added
     /// closures, which may sit on any region's eligible sites.
@@ -327,42 +322,23 @@ impl ClosureMount {
     }
 }
 
-fn default_gasket_minimum_wall() -> f64 {
-    2.0
-}
-
-fn default_gasket_support_count() -> usize {
-    4
-}
-
-fn default_gasket_pad_length() -> f64 {
-    80.0
-}
-
-fn default_gasket_pad_width() -> f64 {
-    3.0
-}
-
 /// Shared gasket structural layout parameters (formerly the internal gasket configuration struct).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GasketTuningSpec {
-    #[serde(default = "default_gasket_minimum_wall")]
     pub minimum_wall_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_clearance_mm: Option<f64>,
-    #[serde(default = "default_gasket_support_count")]
     pub support_count: usize,
-    #[serde(default = "crate::model::components::default_true")]
     pub auto_count: bool,
 }
 
 impl Default for GasketTuningSpec {
     fn default() -> Self {
         Self {
-            minimum_wall_mm: default_gasket_minimum_wall(),
+            minimum_wall_mm: 2.0,
             support_clearance_mm: None,
-            support_count: default_gasket_support_count(),
+            support_count: 4,
             auto_count: true,
         }
     }
@@ -393,11 +369,8 @@ impl GasketTuningSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GasketPadSpec {
-    #[serde(default = "crate::model::components::default_true")]
     pub auto_size: bool,
-    #[serde(default = "default_gasket_pad_length")]
     pub length_mm: f64,
-    #[serde(default = "default_gasket_pad_width")]
     pub width_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adhesive_thickness_mm: Option<f64>,
@@ -411,8 +384,8 @@ impl Default for GasketPadSpec {
     fn default() -> Self {
         Self {
             auto_size: true,
-            length_mm: default_gasket_pad_length(),
-            width_mm: default_gasket_pad_width(),
+            length_mm: 80.0,
+            width_mm: 3.0,
             adhesive_thickness_mm: None,
             preset_id: None,
             material: None,
@@ -569,7 +542,6 @@ impl ShellOverlapSpec {
 pub struct TwoPieceSpec {
     pub bezel_top_height: f64,
     pub bezel_margin: f64,
-    #[serde(default)]
     pub bezel_overhang: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parting_seam_z: Option<f64>,
@@ -601,18 +573,14 @@ pub enum TrayProfile {
 #[serde(rename_all_fields = "camelCase")]
 pub enum EnclosureArchitecture {
     Tray {
-        #[serde(default)]
         profile: TrayProfile,
         /// Explicit rim height above the PCB; `None` follows the profile's automatic height.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rim_height_mm: Option<f64>,
     },
     Rigid {
-        #[serde(default)]
         integrated_plate_frame: bool,
-        #[serde(default)]
         bottom_style: MechanicalBottomStyle,
-        #[serde(default)]
         middle_frame: bool,
     },
     TopMount {
@@ -629,13 +597,9 @@ pub enum EnclosureArchitecture {
     },
     Gasket {
         style: GasketStyle,
-        #[serde(default)]
         carrier: GasketCarrier,
-        #[serde(default)]
         plate_mode: PlateMode,
-        #[serde(default = "GasketCompressionSpec::poron_default")]
         compression: GasketCompressionSpec,
-        #[serde(default = "CaseClosureSpec::default_screws")]
         closure: CaseClosureSpec,
         #[serde(default, skip_serializing_if = "GasketTuningSpec::is_default")]
         tuning: GasketTuningSpec,
@@ -770,15 +734,12 @@ pub struct CherryLipSpec {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExteriorProfileSpec {
-    #[serde(default)]
     pub typing_angle_deg: f64,
     #[serde(default, skip_serializing_if = "crate::model::components::is_zero_f64")]
     pub tenting_angle_deg: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_chin_height_mm: Option<f64>,
-    #[serde(default)]
     pub top_chamfer_mm: f64,
-    #[serde(default)]
     pub bottom_chamfer_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cherry_lip: Option<CherryLipSpec>,
@@ -1382,39 +1343,61 @@ mod tests {
     }
 
     #[test]
-    fn minimal_gasket_json_fills_curated_defaults() {
-        let parsed: EnclosureArchitecture = serde_json::from_value(json!({
-            "kind": "gasket",
-            "style": "poron-strip",
-            "twoPiece": {
+    fn enclosure_shorthand_json_is_rejected_and_canonical_gasket_round_trips() {
+        for shorthand in [
+            json!({"kind": "tray"}),
+            json!({"kind": "rigid"}),
+            json!({"kind": "gasket", "style": "poron-strip"}),
+        ] {
+            assert!(
+                serde_json::from_value::<EnclosureArchitecture>(shorthand.clone()).is_err(),
+                "shorthand architecture must fail deserialization: {shorthand}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<TwoPieceSpec>(json!({
                 "bezelTopHeight": 8.0,
                 "bezelMargin": 2.0,
-            },
-        }))
-        .unwrap();
-        let EnclosureArchitecture::Gasket {
-            carrier,
-            plate_mode,
-            compression,
-            closure,
-            tuning,
-            pad,
-            two_piece,
-            ..
-        } = &parsed
-        else {
-            panic!("gasket keeps its kind");
+            }))
+            .is_err(),
+            "TwoPieceSpec omitting bezelOverhang must fail"
+        );
+        assert!(
+            serde_json::from_value::<ClosureMount>(json!({
+                "id": "m1",
+                "at": {"x": 0.0, "y": 0.0},
+                "kind": "hole",
+                "holeDiameter": 2.2,
+            }))
+            .is_err(),
+            "ClosureMount omitting closureKind must fail"
+        );
+        assert!(
+            serde_json::from_value::<ExteriorProfileSpec>(json!({})).is_err(),
+            "ExteriorProfileSpec omitting typingAngleDeg/topChamferMm/bottomChamferMm must fail"
+        );
+
+        let canonical = EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: Some(TwoPieceSpec {
+                bezel_top_height: 8.0,
+                bezel_margin: 2.0,
+                bezel_overhang: 0.0,
+                parting_seam_z: None,
+                lip: None,
+                blocker: None,
+                overlap: None,
+            }),
         };
-        assert_eq!(*carrier, GasketCarrier::Plate);
-        assert_eq!(*plate_mode, PlateMode::Plated);
-        assert_eq!(*compression, GasketCompressionSpec::poron_default());
-        assert_eq!(*closure, CaseClosureSpec::default_screws());
-        assert_eq!(*tuning, GasketTuningSpec::default());
-        assert_eq!(*pad, GasketPadSpec::default());
-        assert_eq!(two_piece.as_ref().unwrap().bezel_top_height, 8.0);
-        parsed.validate().unwrap();
+        canonical.validate().unwrap();
         // Default tuning and pad stay out of the wire form.
-        let encoded = round_trip(&parsed);
+        let encoded = round_trip(&canonical);
         assert!(encoded.get("tuning").is_none());
         assert!(encoded.get("pad").is_none());
     }
@@ -1429,7 +1412,11 @@ mod tests {
         assert_eq!(encoded["profile"], "low-profile");
         assert_eq!(encoded["rimHeightMm"], 2.5);
         assert_eq!(
-            serde_json::from_value::<EnclosureArchitecture>(json!({ "kind": "tray" })).unwrap(),
+            serde_json::from_value::<EnclosureArchitecture>(json!({
+                "kind": "tray",
+                "profile": "recessed",
+            }))
+            .unwrap(),
             EnclosureArchitecture::default()
         );
         tray.validate().unwrap();
@@ -1474,7 +1461,7 @@ mod tests {
         serde_json::from_value(json!({
             "boardId": board_id,
             "method": "printed",
-            "architecture": { "kind": "tray" },
+            "architecture": { "kind": "tray", "profile": "recessed" },
             "plateThickness": 1.5,
             "plateFoamThickness": 0.5,
             "pcbThickness": 1.6,
@@ -1483,6 +1470,7 @@ mod tests {
             "plateToPcb": 3.5,
             "wallThickness": 2.0,
             "clearance": 0.3,
+            "mounts": [],
             "profiles": [],
         }))
         .unwrap()

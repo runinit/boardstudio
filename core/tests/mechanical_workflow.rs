@@ -279,7 +279,7 @@ fn mount_suggestions_search_beyond_obstructed_corners() {
 fn closure_screws_have_matching_plate_holes_and_case_bosses() {
     let mut doc = document();
     let mut config = configuration();
-    config["closureMounts"] = json!([{"id":"closure-1","at":{"x":40,"y":25},"kind":"boss","holeDiameter":2.2,"bossDiameter":6,"height":8.1}]);
+    config["closureMounts"] = json!([{"closureKind":"screw","id":"closure-1","at":{"x":40,"y":25},"kind":"boss","holeDiameter":2.2,"bossDiameter":6,"height":8.1}]);
     doc["mechanical"] = config;
     let result = resolve_case(&mut CoreEngine::new(), "closure", &doc, contours());
     let bodies = result["assembly"]["case"]["bodies"].as_array().unwrap();

@@ -26,7 +26,12 @@ fn configuration() -> MechanicalConfiguration {
     serde_json::from_value(json!({
         "boardId": "board",
         "method": "printed",
-        "architecture": {"kind": "rigid"},
+        "architecture": {
+            "kind": "rigid",
+            "integratedPlateFrame": false,
+            "bottomStyle": "shell",
+            "middleFrame": false
+        },
         "plateThickness": 1.5,
         "plateFoamThickness": 0.5,
         "pcbThickness": 1.6,
@@ -81,14 +86,30 @@ fn mount(id: &str, x: f64, y: f64) -> Mount {
 fn clearance_configuration(clearance: f64, mounts: Vec<Mount>) -> MechanicalConfiguration {
     let mut configuration = serde_json::from_value::<MechanicalConfiguration>(json!({
         "boardId": "board", "method": "printed",
-        "architecture": {"kind": "rigid"},
+        "architecture": {
+            "kind": "rigid",
+            "integratedPlateFrame": false,
+            "bottomStyle": "shell",
+            "middleFrame": false
+        },
         "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
         "bottomFoamThickness": 0.5, "bottomThickness": 2.0,
         "plateToPcb": 3.0, "wallThickness": 2.0, "clearance": clearance,
-        "profiles": [], "mounts": [], "closureMounts": mounts
+        "profiles": [], "mounts": [], "closureMounts": []
     }))
     .unwrap();
     configuration.clearance = clearance;
+    configuration.closure_mounts = Some(
+        mounts
+            .into_iter()
+            .map(|mount| {
+                boardstudio_core_engine::model::ClosureMount::new(
+                    boardstudio_core_engine::model::ClosureMountKind::Screw,
+                    mount,
+                )
+            })
+            .collect(),
+    );
     configuration
 }
 

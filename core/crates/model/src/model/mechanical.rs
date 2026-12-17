@@ -74,7 +74,6 @@ pub struct MechanicalGasketAnchor {
     pub region_id: String,
     pub outline_key: String,
     pub anchor: f64,
-    #[serde(default)]
     pub unlinked: bool,
 }
 
@@ -207,7 +206,6 @@ pub struct MechanicalConfiguration {
     pub pcb_thickness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery: Option<MechanicalBattery>,
-    #[serde(default)]
     pub mounts: Vec<Mount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure_mounts: Option<Vec<ClosureMount>>,
@@ -384,14 +382,12 @@ pub enum LiveKeepoutKind {
 pub struct LiveKeepout {
     pub owner: String,
     pub kind: LiveKeepoutKind,
-    #[serde(default)]
     pub purpose: ObstaclePurpose,
     pub points: Vec<Vec2>,
     pub bounds: (Vec2, Vec2),
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circle: Option<(Vec2, f64)>,
     pub z_range: (f64, f64),
-    #[serde(default)]
     pub courtyard_only: bool,
 }
 
@@ -523,16 +519,13 @@ pub struct MechanicalAssembly {
     pub modules: Vec<ResolvedModule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generated_materials: Vec<MechanicalMaterialSpecification>,
-    #[serde(default)]
     pub gasket_supports: Vec<MechanicalGasketSupport>,
-    #[serde(default)]
     pub gasket_tracks: Vec<MechanicalGasketTrack>,
     /// Runtime-only eligible gasket closure sites; never persisted in `ProjectDoc`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closure_sites: Vec<MechanicalClosureSite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub magnetic_rails: Vec<ResolvedMagneticRail>,
-    #[serde(default)]
     pub generated_hardware: Vec<MechanicalHardwareSpecification>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcb_reference: Option<CaseIR>,
@@ -558,7 +551,6 @@ pub struct MechanicalAssembly {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery_pose: Option<Pose3>,
     pub diagnostics: Vec<Finding>,
-    #[serde(default)]
     pub generation_blocked: bool,
     /// Runtime-only live-preview context emitted by the mechanical compiler;
     /// never stored in `ProjectDoc`.
@@ -795,15 +787,12 @@ impl ManufacturingProcessProfile {
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalPartProcess {
     pub part_id: String,
-    #[serde(default)]
     pub method: PlateMethod,
-    #[serde(default)]
     pub material: String,
     /// Explicit override thickness; `None` inherits from the stack scalar or the
     /// resolved envelope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thickness: Option<f64>,
-    #[serde(default)]
     pub constraints_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ManufacturingProcessProfile>,
@@ -1377,7 +1366,7 @@ mod tests {
         let base_json = serde_json::json!({
             "boardId": "board",
             "method": "printed",
-            "architecture": { "kind": "tray" },
+            "architecture": { "kind": "tray", "profile": "recessed" },
             "plateThickness": 1.5,
             "plateFoamThickness": 0.0,
             "pcbThickness": 1.6,
@@ -1386,6 +1375,7 @@ mod tests {
             "plateToPcb": 3.5,
             "wallThickness": 2.0,
             "clearance": 0.4,
+            "mounts": [],
             "profiles": []
         });
         let mut config: MechanicalConfiguration = serde_json::from_value(base_json).unwrap();

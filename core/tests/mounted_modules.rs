@@ -725,7 +725,7 @@ fn case_fixed_modules_check_relative_gasket_travel_against_host_components() {
         "architecture":{"kind":"gasket","style":"poron-strip","carrier":"plate","plateMode":"plated",
         "compression":{"freeThicknessMm":2.0,"preloadRatio":0.15,"downwardTravelMm":0.6,"upwardTravelMm":0.6,
         "toleranceMm":0.05,"maxCompressionRatio":0.5,"lateralClearanceMm":0.0,"hardStopClearanceMm":0.4},
-        "closure":{"kind":"screws"},
+        "closure":serde_json::to_value(boardstudio_core::model::CaseClosureSpec::default_screws()).unwrap(),
         "tuning":{"minimumWallMm":2.0,"supportCount":4,"autoCount":true},
         "pad":{"autoSize":true,"lengthMm":80.0,"widthMm":3.0}},
         "plateThickness":1.5,"plateFoamThickness":0,"pcbThickness":1.6,"bottomFoamThickness":0,

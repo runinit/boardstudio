@@ -45,7 +45,12 @@ fn configuration_with_battery() -> MechanicalConfiguration {
     let mut configuration: MechanicalConfiguration = serde_json::from_value(json!({
         "boardId": "board",
         "method": "printed",
-        "architecture": { "kind": "rigid" },
+        "architecture": {
+            "kind": "rigid",
+            "integratedPlateFrame": false,
+            "bottomStyle": "shell",
+            "middleFrame": false
+        },
         "plateThickness": 1.5,
         "plateFoamThickness": 0.5,
         "pcbThickness": 1.6,

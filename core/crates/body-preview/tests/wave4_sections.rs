@@ -90,7 +90,7 @@ fn base_config(board_id: &str) -> MechanicalConfiguration {
     serde_json::from_value(json!({
         "boardId": board_id,
         "method": "printed",
-        "architecture": { "kind": "tray" },
+        "architecture": { "kind": "tray", "profile": "recessed" },
         "plateThickness": 1.5,
         "plateFoamThickness": 0.0,
         "pcbThickness": 1.6,

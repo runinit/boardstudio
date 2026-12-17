@@ -335,11 +335,11 @@ mod tests {
     ) -> crate::model::MechanicalConfiguration {
         let mut config: crate::model::MechanicalConfiguration =
             serde_json::from_value(serde_json::json!({
-                "boardId": "source", "method": "printed", "architecture": { "kind": "tray" },
+                "boardId": "source", "method": "printed", "architecture": { "kind": "tray", "profile": "recessed" },
                 "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
                 "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
                 "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
-                "profiles": []
+                "mounts": [], "profiles": []
             }))
             .expect("base configuration parses");
         config.battery = Some(
@@ -402,11 +402,11 @@ mod tests {
     fn profile_config(tenting_angle_deg: f64) -> crate::model::MechanicalConfiguration {
         let mut config: crate::model::MechanicalConfiguration =
             serde_json::from_value(serde_json::json!({
-                "boardId": "source", "method": "printed", "architecture": { "kind": "tray" },
+                "boardId": "source", "method": "printed", "architecture": { "kind": "tray", "profile": "recessed" },
                 "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
                 "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
                 "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
-                "profiles": []
+                "mounts": [], "profiles": []
             }))
             .expect("base configuration parses");
         config.exterior_profile.tenting_angle_deg = tenting_angle_deg;

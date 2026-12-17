@@ -45,10 +45,14 @@ fn test_assembly() -> MechanicalAssembly {
         "revision": 3,
         "case": { "revision": 3, "bodies": [] },
         "stack": [],
+        "gasketSupports": [],
+        "gasketTracks": [],
+        "generatedHardware": [],
         "suggestedMounts": [],
         "nominalPlateContours": [],
         "plateContours": [],
-        "diagnostics": []
+        "diagnostics": [],
+        "generationBlocked": false
     }))
     .expect("test MechanicalAssembly parses")
 }

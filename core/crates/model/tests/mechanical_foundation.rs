@@ -16,10 +16,11 @@ fn v10_mechanical_fields_default_and_keep_their_wire_shape() {
         },
         "mechanical": {
             "boardId": "main", "method": "printed",
-            "architecture": {"kind": "tray"},
+            "architecture": {"kind": "tray", "profile": "recessed"},
             "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
             "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
             "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.4, "profiles": [],
+            "mounts": [],
             "partProcesses": [{"partId": "plate", "method": "printed", "material": "PLA",
                 "thickness": 1.5, "constraintsVersion": "2026-11-jlc-v1"}]
         }
@@ -292,9 +293,11 @@ fn v9_tenting_and_battery_pose_fields_default_and_keep_their_wire_shape() {
 
     // ExteriorProfileSpec omits a default tenting angle and round-trips a non-default.
     let profile: ExteriorProfileSpec = serde_json::from_value(json!({
-        "typingAngleDeg": 6.0
+        "typingAngleDeg": 6.0,
+        "topChamferMm": 0.0,
+        "bottomChamferMm": 0.0
     }))
-    .expect("a v9 profile loads");
+    .expect("canonical exterior profile loads");
     assert_eq!(profile.tenting_angle_deg, 0.0);
     let encoded = to_value(&profile).expect("serializes");
     assert!(encoded.get("tentingAngleDeg").is_none());
@@ -414,22 +417,43 @@ fn mechanical_part_profile_and_live_keepout_purpose_round_trip() {
         );
     }
 
-    let legacy_keepout: LiveKeepout = serde_json::from_value(json!({
+    assert!(
+        serde_json::from_value::<LiveKeepout>(json!({
+            "owner": "u1",
+            "kind": "component",
+            "points": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
+            "bounds": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
+            "zRange": [-3.0, -1.6]
+        }))
+        .is_err(),
+        "shorthand keepout omitting purpose and courtyardOnly must fail"
+    );
+    assert!(
+        serde_json::from_value::<boardstudio_model::model::MechanicalPartProcess>(json!({
+            "partId": "plate",
+            "method": "printed",
+            "material": "PLA"
+        }))
+        .is_err(),
+        "part process omitting constraintsVersion must fail"
+    );
+    let mut keepout: LiveKeepout = serde_json::from_value(json!({
         "owner": "u1",
         "kind": "component",
+        "purpose": {"kind": "protected"},
         "points": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
         "bounds": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
-        "zRange": [-3.0, -1.6]
+        "zRange": [-3.0, -1.6],
+        "courtyardOnly": false
     }))
-    .expect("legacy keepout loads");
-    assert_eq!(legacy_keepout.kind, LiveKeepoutKind::Component);
-    assert_eq!(legacy_keepout.purpose, ObstaclePurpose::Protected);
-    let mut stackable_keepout = legacy_keepout;
-    stackable_keepout.purpose = ObstaclePurpose::Stackable;
-    let encoded = to_value(&stackable_keepout).expect("serializes");
+    .expect("canonical keepout loads");
+    assert_eq!(keepout.kind, LiveKeepoutKind::Component);
+    assert_eq!(keepout.purpose, ObstaclePurpose::Protected);
+    keepout.purpose = ObstaclePurpose::Stackable;
+    let encoded = to_value(&keepout).expect("serializes");
     assert_eq!(
         serde_json::from_value::<LiveKeepout>(encoded).expect("round-trips"),
-        stackable_keepout
+        keepout
     );
     let _ = Vec2 { x: 0.0, y: 0.0 };
 }

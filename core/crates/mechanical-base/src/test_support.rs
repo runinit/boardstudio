@@ -36,7 +36,7 @@ pub fn configuration(board_id: &str) -> MechanicalConfiguration {
     serde_json::from_value(json!({
         "boardId": board_id,
         "method": "printed",
-        "architecture": { "kind": "tray" },
+        "architecture": { "kind": "tray", "profile": "recessed" },
         "plateThickness": 1.5,
         "plateFoamThickness": 1.0,
         "pcbThickness": 1.6,
@@ -45,6 +45,7 @@ pub fn configuration(board_id: &str) -> MechanicalConfiguration {
         "plateToPcb": 3.5,
         "wallThickness": 2.0,
         "clearance": 0.2,
+        "mounts": [],
         "profiles": []
     }))
     .unwrap()
@@ -60,7 +61,12 @@ pub fn rigid_configuration(board_id: &str) -> MechanicalConfiguration {
     serde_json::from_value(json!({
         "boardId": board_id,
         "method": "printed",
-        "architecture": { "kind": "rigid" },
+        "architecture": {
+            "kind": "rigid",
+            "integratedPlateFrame": false,
+            "bottomStyle": "shell",
+            "middleFrame": false
+        },
         "plateThickness": 1.5,
         "plateFoamThickness": 0.5,
         "pcbThickness": 1.6,
@@ -518,7 +524,12 @@ pub fn mirror_pair(
 pub fn pair_construction_fixture() -> SharedEnclosureSpec {
     serde_json::from_value(json!({
         "method": "cnc",
-        "architecture": { "kind": "rigid", "integratedPlateFrame": true },
+        "architecture": {
+            "kind": "rigid",
+            "integratedPlateFrame": true,
+            "bottomStyle": "shell",
+            "middleFrame": false
+        },
         "plateThickness": 7.0, "plateFoamThickness": 0.5,
         "bottomFoamThickness": 0.25, "bottomThickness": 3.0,
         "plateToPcb": 4.0, "wallThickness": 2.5, "clearance": 0.3

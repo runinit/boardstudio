@@ -675,7 +675,9 @@ mod tests {
         serde_json::from_value(json!({
             "revision": 1, "case": { "revision": 1, "bodies": [] },
             "stack": [{ "id": "plate", "z": 3.5, "thickness": thickness }],
-            "suggestedMounts": [], "nominalPlateContours": [], "plateContours": [], "diagnostics": []
+            "gasketSupports": [], "gasketTracks": [], "generatedHardware": [],
+            "suggestedMounts": [], "nominalPlateContours": [], "plateContours": [],
+            "diagnostics": [], "generationBlocked": false
         }))
         .unwrap()
     }

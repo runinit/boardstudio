@@ -259,7 +259,7 @@ fn projection_reflects_hosted_modules_and_physical_mechanical_features() {
         {"id":"left","name":"Left","boardId":"source","half":"left","role":"controller",
          "flipped":false,"mechanical":{
             "boardId":"source","method":"printed",
-            "architecture":{"kind":"rigid"},"plateThickness":1.5,
+            "architecture":{"kind":"rigid","integratedPlateFrame":false,"bottomStyle":"shell","middleFrame":false},"plateThickness":1.5,
             "plateFoamThickness":0.5,"pcbThickness":1.6,"bottomFoamThickness":0.4,
             "bottomThickness":3,"plateToPcb":3.5,"wallThickness":2,
             "clearance":0.3,"profiles":[],

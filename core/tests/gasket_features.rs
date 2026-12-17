@@ -760,15 +760,58 @@ fn separately_specified_adhesive_is_not_compressed_as_foam() {
 
 #[test]
 fn omitted_advanced_clearances_use_the_spec_defaults() {
-    let mut doc = internal_document();
-    let settings = doc["mechanical"]["architecture"]["tuning"]
-        .as_object_mut()
-        .unwrap();
-    settings.remove("minimumWallMm");
-    settings.remove("supportClearanceMm");
-    let defaulted = resolve_internal(doc);
     let explicit = resolve_internal(internal_document());
+
+    // Omitting non-optional minimumWallMm inside an explicit tuning object is rejected.
+    let mut missing_min_wall = internal_document();
+    missing_min_wall["mechanical"]["architecture"]["tuning"]
+        .as_object_mut()
+        .unwrap()
+        .remove("minimumWallMm");
+    let err_reply = crate::support::fixture::request(
+        &mut CoreEngine::new(),
+        json!({
+            "kind": "resolve-mechanical",
+            "id": "resolve",
+            "document": missing_min_wall,
+            "contours": [{"hole": false, "points": [{"x":0,"y":0},{"x":100,"y":0},{"x":100,"y":70},{"x":0,"y":70}]}]
+        }),
+    );
+    assert_eq!(err_reply["kind"], "error", "{err_reply}");
+    assert!(
+        err_reply["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("minimumWallMm"),
+        "{err_reply}"
+    );
+
+    // Omitting optional supportClearanceMm uses the spec default.
+    let mut omitted_clearance = internal_document();
+    omitted_clearance["mechanical"]["architecture"]["tuning"]
+        .as_object_mut()
+        .unwrap()
+        .remove("supportClearanceMm");
+    let defaulted = resolve_internal(omitted_clearance);
     assert_eq!(defaulted["case"], explicit["case"]);
+
+    // Omitting a default tuning object entirely (skip_serializing_if = is_default) also succeeds.
+    let mut omitted_default_tuning = internal_document();
+    omitted_default_tuning["mechanical"]["architecture"]["tuning"] = json!({
+        "minimumWallMm": 2.0,
+        "supportCount": 4,
+        "autoCount": true
+    });
+    let explicit_default = resolve_internal(omitted_default_tuning);
+    let mut without_tuning = internal_document();
+    without_tuning["mechanical"]["architecture"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tuning");
+    assert_eq!(
+        resolve_internal(without_tuning)["case"],
+        explicit_default["case"]
+    );
 }
 
 #[test]
@@ -834,7 +877,7 @@ fn oversized_saved_gasket_remains_editable_and_resizing_repairs_it() {
     let support = &initial["gasketSupports"][3];
     doc["mechanical"]["gasketSupports"] = json!([{
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
-        "anchor":support["anchor"],"placement":"user","length":200,"width":3
+        "anchor":support["anchor"],"placement":"user","unlinked":false,"length":200,"width":3
     }]);
     let invalid = assert_blocked(resolve_internal(doc.clone()));
     let retained = arr(&invalid["gasketSupports"])
@@ -890,25 +933,41 @@ fn dense_automatic_gaskets_balance_all_sides_without_exhausting_short_edges() {
 }
 
 #[test]
-fn automatic_support_count_scales_and_keeps_manual_and_legacy_counts() {
+fn automatic_support_count_scales_and_keeps_manual_counts() {
+    let mut missing_auto = auto_sized_gaskets();
+    missing_auto["mechanical"]["architecture"]["tuning"]
+        .as_object_mut()
+        .unwrap()
+        .remove("autoCount");
+    let err_reply = crate::support::fixture::request(
+        &mut CoreEngine::new(),
+        json!({
+            "kind": "resolve-mechanical",
+            "id": "resolve",
+            "document": missing_auto,
+            "contours": [{"hole": false, "points": [{"x":0,"y":0},{"x":100,"y":0},{"x":100,"y":70},{"x":0,"y":70}]}]
+        }),
+    );
+    assert_eq!(err_reply["kind"], "error", "{err_reply}");
+    assert!(
+        err_reply["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("autoCount"),
+        "{err_reply}"
+    );
+
     for (width, height, automatic, manual_count, expected) in [
-        (100., 70., Some(true), None, 6),
-        (100., 70., Some(false), None, 4),
-        (150., 100., None, None, 8),
-        (100., 70., None, Some(6), 6),
+        (100., 70., true, None, 6),
+        (100., 70., false, None, 4),
+        (150., 100., true, None, 8),
+        (100., 70., false, Some(6), 6),
     ] {
         let mut doc = auto_sized_gaskets();
         let settings = doc["mechanical"]["architecture"]["tuning"]
             .as_object_mut()
             .unwrap();
-        match automatic {
-            Some(enabled) => {
-                settings.insert("autoCount".into(), json!(enabled));
-            }
-            None => {
-                settings.remove("autoCount");
-            }
-        }
+        settings.insert("autoCount".into(), json!(automatic));
         if let Some(count) = manual_count {
             settings.insert("supportCount".into(), json!(count));
         }
@@ -919,7 +978,7 @@ fn automatic_support_count_scales_and_keeps_manual_and_legacy_counts() {
         assert_eq!(
             arr(&result["gasketSupports"]).len(),
             expected,
-            "{width} × {height}, automatic {automatic:?}, manual {manual_count:?}"
+            "{width} × {height}, automatic {automatic}, manual {manual_count:?}"
         );
     }
 }

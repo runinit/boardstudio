@@ -55,7 +55,7 @@ fn document(translation: (f64, f64)) -> ProjectDoc {
                 "mapping": {"at": {"x": translation.0, "y": translation.1},
                             "rotation": 36.86989764584402},
                 "construction": {
-                    "method": "printed", "architecture": {"kind": "tray"},
+                    "method": "printed", "architecture": {"kind": "tray", "profile": "recessed"},
                     "plateThickness": 1.5, "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
                     "bottomThickness": 1.5, "plateToPcb": 5.0, "wallThickness": 2.0,
                     "clearance": 0.2

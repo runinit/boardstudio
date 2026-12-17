@@ -55,7 +55,9 @@ fn assembly_with(stack: serde_json::Value, descriptors: Vec<PartDescriptor>) -> 
     let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
         "revision": 1, "case": { "revision": 1, "bodies": [] },
         "stack": stack,
-        "suggestedMounts": [], "nominalPlateContours": [], "plateContours": [], "diagnostics": []
+        "gasketSupports": [], "gasketTracks": [], "generatedHardware": [],
+        "suggestedMounts": [], "nominalPlateContours": [], "plateContours": [],
+        "diagnostics": [], "generationBlocked": false
     }))
     .expect("assembly parses");
     assembly.part_descriptors = descriptors;
