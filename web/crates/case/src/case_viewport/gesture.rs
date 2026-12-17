@@ -8,10 +8,10 @@
 
 use super::placement_draft::PlacementDraftController;
 use crate::case_gesture_math::{
-    MountMoveConstraints, move_battery_with_plane, move_case_mount, rotate_battery_pose,
-    rotate_battery_with_plane, translate_battery_pose,
+    MountMoveConstraints, move_battery_with_plane, rotate_battery_pose, rotate_battery_with_plane,
+    translate_battery_pose,
 };
-use crate::case_handles::{battery_constraints, mechanical_mounts, mount_constraints};
+use crate::case_handles::battery_constraints;
 use crate::case_live_preview::format_obstacle_summary;
 use crate::mechanical_settings::{
     MechanicalSettingsState as Settings, MountCollection as Collection,
@@ -25,7 +25,7 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
     BATTERY_ITEM_ID, PlacementCandidate, PlacementItem, PlacementObstacle,
 };
 use boardstudio_core_mechanical::mechanical::{SlopedUnderside, sloped_plane_for_battery};
-use boardstudio_model::model::{MechanicalBattery, Mount, Vec2, normalize_battery_angle_deg};
+use boardstudio_model::model::{MechanicalBattery, Vec2, normalize_battery_angle_deg};
 use boardstudio_web_ui_model::finding_navigation::CaseTargetSelection;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
@@ -41,12 +41,9 @@ pub(super) enum BatteryDragMode {
 enum DragMotion {
     /// Gasket supports and magnetic rails project onto their perimeter runs.
     Run,
-    /// `limits` holds the start mounts and the case outline an instant drag
-    /// must stay inside; a placement session allows red positions instead.
-    Mount {
-        collection: Collection,
-        limits: Option<(Vec<Mount>, MountMoveConstraints)>,
-    },
+    /// Mounts follow the pointer in both modes; the live evaluator marks red
+    /// positions and the commit gate refuses to save them.
+    Mount { collection: Collection },
     /// The cell and its cable exit move together. `constraints` holds the case
     /// bounds an instant drag must stay inside; a placement session allows red positions instead.
     Battery {
@@ -73,21 +70,7 @@ impl CaseGestureDraft {
     fn apply(&self, placement: PlacementDraftController, point: Vec2) -> Result<(), String> {
         match &self.motion {
             DragMotion::Run => placement.set_item_position(&self.item_id, point),
-            DragMotion::Mount { collection, limits } => {
-                let point = match limits {
-                    None => point,
-                    Some((mounts, constraints)) => {
-                        move_case_mount(point, &self.item_id, mounts, constraints)
-                            .and_then(|next| {
-                                next.into_iter().find(|mount| mount.id == self.item_id)
-                            })
-                            .map(|mount| mount.at)
-                            .ok_or_else(|| {
-                                "Placement blocked by the case edge, openings, or another mount."
-                                    .to_owned()
-                            })?
-                    }
-                };
+            DragMotion::Mount { collection } => {
                 placement.set_mount_position(&self.item_id, *collection, point)
             }
             DragMotion::Battery {
@@ -311,36 +294,11 @@ fn start_drag(
         ViewerHandleTarget::MagneticRail { .. } => {
             (DragMotion::Run, "magnetic rail", "its position")
         }
-        ViewerHandleTarget::Mount { owner, .. } => {
-            let limits = if instant {
-                let (body, _) =
-                    mechanical_mounts(ctx.editable_settings()?.configuration()?, *owner);
-                let mounts = placement.with_target(|session| {
-                    session
-                        .draft
-                        .candidates
-                        .iter()
-                        .filter_map(|candidate| match &candidate.item {
-                            PlacementItem::Mount { mount, collection } if collection == owner => {
-                                Some(mount.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect()
-                })?;
-                Some((mounts, mount_constraints(ctx.scene, body)?))
-            } else {
-                None
-            };
-            (
-                DragMotion::Mount {
-                    collection: *owner,
-                    limits,
-                },
-                "mount",
-                "its case position",
-            )
-        }
+        ViewerHandleTarget::Mount { owner, .. } => (
+            DragMotion::Mount { collection: *owner },
+            "mount",
+            "its case position",
+        ),
         ViewerHandleTarget::Battery | ViewerHandleTarget::BatteryRotate => {
             let PlacementItem::Battery { battery } = &before.first()?.item else {
                 return None;

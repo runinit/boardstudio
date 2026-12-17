@@ -1,9 +1,10 @@
 //! Case edit handle geometry and projection.
 
-use crate::case_gesture_math::{MountMoveConstraints, mount_radius};
+use crate::case_gesture_math::MountMoveConstraints;
 use boardstudio_core_kernel::case::readers::BodyDetails;
 use boardstudio_core_mechanical::mechanical::battery_local_frame;
 use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
+use boardstudio_core_mechanical::mechanical::keepouts::mount_radius;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
 };
@@ -379,7 +380,7 @@ fn gasket_handle(support: &MechanicalGasketSupport, z: f64) -> ViewerHandle {
     )
 }
 
-pub(crate) fn mechanical_mounts(
+fn mechanical_mounts(
     configuration: &MechanicalConfiguration,
     collection: Collection,
 ) -> (&'static str, std::borrow::Cow<'_, [Mount]>) {
@@ -478,7 +479,7 @@ fn mount_handle(mount: &Mount, z: f64, target: Collection) -> ViewerHandle {
         (mount.at.x as f32, mount.at.y as f32, z as f32),
         (1.0, 0.0),
         (0.0, 1.0),
-        (mount_radius(mount) * 2.0 + 3.0) as f32,
+        (mount_radius(mount).unwrap_or(mount.hole_diameter / 2.0) * 2.0 + 3.0) as f32,
         false,
         ViewerHandleTarget::Mount {
             owner: target,
@@ -487,7 +488,7 @@ fn mount_handle(mount: &Mount, z: f64, target: Collection) -> ViewerHandle {
     )
 }
 
-pub(crate) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<MountMoveConstraints> {
+fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<MountMoveConstraints> {
     let body = scene
         .prepared
         .bodies
@@ -593,6 +594,23 @@ mod tests {
         let closure = mount_handle(&mount, 3.0, Collection::Closure);
         assert_eq!(suspension.id, "case-mount:suspension/m1");
         assert_eq!(closure.id, "case-mount:closure/m1");
+        assert!(
+            (suspension.length - 6.0).abs() < 1e-5,
+            "{}",
+            suspension.length
+        );
+        // Compiled gasket closures are `Hole` mounts whose boss is the closure
+        // land: the handle spans the land, like every Core keepout of it.
+        let land = Mount {
+            boss_diameter: Some(5.4),
+            ..mount
+        };
+        let land_handle = mount_handle(&land, 3.0, Collection::Closure);
+        assert!(
+            (land_handle.length - 8.4).abs() < 1e-5,
+            "{}",
+            land_handle.length
+        );
     }
 
     #[test]
