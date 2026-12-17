@@ -1026,7 +1026,8 @@ mod tests {
         };
         let request = request(&identity, "exact-request", "exact-job", CadOperation::Exact);
         // The public provider's case-result payload contains revision, STEP,
-        // mesh, and bodies; unlike its STEP import payload, it omits bounds.
+        // and per-body meshes; unlike its STEP import payload, it omits both
+        // bounds and the concatenated legacy mesh.
         let reply = CadReply {
             request_id: request.request_id.clone(),
             job_id: request.job_id.clone(),
@@ -1036,10 +1037,7 @@ mod tests {
             result: Some(CadResult {
                 revision: 7,
                 step: b"ISO-10303-21;\nEND-ISO-10303-21;".to_vec(),
-                mesh: Some(CadMesh {
-                    positions: vec![0.0, 0.0, 0.0],
-                    normals: vec![0.0, 0.0, 1.0],
-                }),
+                mesh: None,
                 bodies: vec![CadBodyMesh {
                     id: "case-body".into(),
                     name: "Case body".into(),
@@ -1056,6 +1054,13 @@ mod tests {
         };
 
         assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
+
+        let mut missing_bodies = reply.clone();
+        missing_bodies.result.as_mut().unwrap().bodies.clear();
+        assert!(matches!(
+            validate_reply(&request, missing_bodies, &identity),
+            Err(CadJobError::Failed(_))
+        ));
 
         let mut malformed_bounds = reply.clone();
         malformed_bounds.result.as_mut().unwrap().bounds = Some(CadBounds {
@@ -1087,7 +1092,7 @@ mod generated_collision_identity_tests {
     #[test]
     fn generated_analysis_checks_body_geometry_revision_accuracy_and_retained_tags() {
         let body: PreparedCaseIR = serde_json::from_value(serde_json::json!({
-            "revision": 7, "body": {"id":"plate","name":"Plate","boardId":"board","kind":"plate","thickness":2.0,"clearance":0.0},
+            "revision": 7, "body": {"id":"plate","name":"Plate","boardId":"board","kind":"plate","role":"plate","thickness":2.0,"clearance":0.0},
             "regions": [{"outer":[{"x":0,"y":0},{"x":1,"y":0},{"x":0,"y":1}],"holes":[],"cavities":[],"gaskets":[],"mounts":[]}]
         })).unwrap();
         let prepared = PreparedCaseAssemblyIR {

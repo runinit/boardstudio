@@ -23,8 +23,7 @@ pub(crate) struct BodyMeshData {
 pub(crate) struct CaseResultData {
     pub(crate) revision: u64,
     pub(crate) step: Vec<u8>,
-    pub(crate) mesh: MeshData,
-    /// STEP-only results omit both the legacy mesh and per-body payloads.
+    /// STEP-only results omit per-body payloads.
     pub(crate) bodies: Option<Vec<BodyMeshData>>,
 }
 
@@ -83,7 +82,6 @@ pub(crate) fn case_result_to_js(result: CaseResultData) -> Result<JsValue, JsVal
     )?;
     set(&value, "step", &Uint8Array::from(result.step.as_slice()))?;
     if let Some(body_data) = result.bodies {
-        set(&value, "mesh", &mesh_to_js(&result.mesh)?)?;
         let bodies = js_sys::Array::new();
         for body in body_data {
             let value = Object::new();

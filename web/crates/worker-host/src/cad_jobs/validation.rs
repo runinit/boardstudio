@@ -76,13 +76,11 @@ fn validate_preview(request: &CadRequest, result: &CadResult) -> Result<(), CadJ
 }
 
 fn validate_exact(request: &CadRequest, result: &CadResult) -> Result<(), CadJobError> {
-    let invalid_geometry = "exact assembly mesh, bodies, or supplied bounds are invalid";
+    let invalid_geometry = "exact assembly bodies or supplied bounds are invalid";
     if !valid_step_bytes(&result.step) {
         return Err(invalid_result("exact assembly omitted valid STEP data"));
     }
-    if !result.mesh.as_ref().is_some_and(valid_mesh)
-        || !result.bounds.as_ref().is_none_or(valid_bounds)
-    {
+    if !result.bounds.as_ref().is_none_or(valid_bounds) {
         return Err(invalid_result(invalid_geometry));
     }
     if let Some(prepared) = request.prepared.as_ref() {

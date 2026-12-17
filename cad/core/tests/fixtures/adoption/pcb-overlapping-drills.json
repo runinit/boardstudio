@@ -4,6 +4,7 @@
     "id": "pcb-overlapping-drills",
     "name": "pcb-overlapping-drills",
     "boardId": "adoption-board",
+    "role": "plate",
     "thickness": 1.6,
     "pcb_source": {
       "contours": [

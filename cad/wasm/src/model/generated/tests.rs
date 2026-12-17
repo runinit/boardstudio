@@ -343,8 +343,10 @@ fn assert_exact_reuse(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
         match operation {
             "exact" => {
                 let result = full_assembly_data(&assembly, keys).unwrap();
-                assert_eq!(result.mesh.positions, exact_mesh.positions);
-                assert_eq!(result.mesh.normals, exact_mesh.normals);
+                let bodies = result.bodies.expect("exact results carry per-body meshes");
+                assert_eq!(bodies.len(), 1);
+                assert_eq!(bodies[0].mesh.positions, exact_mesh.positions);
+                assert_eq!(bodies[0].mesh.normals, exact_mesh.normals);
                 assert_eq!(result.step, cold_step());
             }
             "step" => {
@@ -389,9 +391,11 @@ fn generated_case_facade_preserves_holed_plate_analytic_material_and_step() {
     let result = full_assembly_data(&assembly, &[String::new()])
         .expect("existing prepared plate builds through exact assembly facade");
     assert_eq!(result.revision, 1);
-    assert!((mesh_volume(&result.mesh) - 14400.).abs() < 1e-5);
-    assert_eq!(result.mesh.positions.len(), result.mesh.normals.len());
-    let bounds = mesh_bounds(&result.mesh);
+    let bodies = result.bodies.expect("exact results carry per-body meshes");
+    assert_eq!(bodies.len(), 1);
+    assert!((mesh_volume(&bodies[0].mesh) - 14400.).abs() < 1e-5);
+    assert_eq!(bodies[0].mesh.positions.len(), bodies[0].mesh.normals.len());
+    let bounds = mesh_bounds(&bodies[0].mesh);
     assert_eq!(bounds, [[0., 0., 0.], [120., 80., 2.]]);
     let step = String::from_utf8(result.step).unwrap();
     assert_eq!(
@@ -445,8 +449,8 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
         boardstudio_cad::import_step(cached_step).unwrap().bounds(),
         [[0., 0., 0.], [160., 40., 20.]],
     );
-    assert!((mesh_volume(&result.mesh) - 18244.).abs() < 1e-5);
     let bodies = result.bodies.unwrap();
+    assert!((bodies.iter().map(|b| mesh_volume(&b.mesh)).sum::<f64>() - 18244.).abs() < 1e-5);
     assert_eq!(
         bodies
             .iter()
@@ -458,10 +462,6 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
         assert!((mesh_volume(&body.mesh) - 9122.).abs() < 1e-5);
         assert_eq!(mesh_bounds(&body.mesh).map(|p| p[2]), expected_z);
     }
-    assert_eq!(
-        result.mesh.positions.len(),
-        bodies.iter().map(|b| b.mesh.positions.len()).sum::<usize>()
-    );
     assert_eq!(bodies[1].mesh.positions.len(), local.positions.len());
     for (world, local) in bodies[1]
         .mesh
@@ -761,9 +761,9 @@ fn an_assembly_retains_all_models_while_its_cache_evicts_earlier_bodies() {
         keys.push(format!("assembly-lru-{i}"));
     }
     let result = full_assembly_data(&ir, &keys).unwrap();
-    assert!((mesh_volume(&result.mesh) - 1_248_000.).abs() < 1e-5);
     let bodies = result.bodies.unwrap();
     assert_eq!(bodies.len(), 65);
+    assert!((bodies.iter().map(|b| mesh_volume(&b.mesh)).sum::<f64>() - 1_248_000.).abs() < 1e-5);
     let last = bodies[64].mesh.positions.as_chunks::<3>().0;
     assert_eq!(
         last.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min),

@@ -213,7 +213,7 @@ fn generated_analysis_transfers_the_original_typed_buffers() {
 #[wasm_bindgen_test]
 async fn generated_analysis_worker_selects_one_body_checks_identity_and_recovers_after_failure() {
     let body: PreparedCaseIR = serde_json::from_value(serde_json::json!({
-        "revision":7,"body":{"id":"plate","name":"Plate","boardId":"board","kind":"plate","thickness":2,"clearance":0},"regions":[]
+        "revision":7,"body":{"id":"plate","name":"Plate","boardId":"board","kind":"plate","role":"plate","thickness":2,"clearance":0},"regions":[]
     })).unwrap();
     let mut request = super::cad_worker_qualification_tests::analysis_request(
         "analysis-1",
@@ -351,7 +351,7 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
     let body: PreparedCaseIR = serde_json::from_value(
         serde_json::json!({
             "revision": 7,
-            "body": {"id": "plate", "name": "Plate", "boardId": "board-a", "kind": "plate", "thickness": 2, "clearance": 0},
+            "body": {"id": "plate", "name": "Plate", "boardId": "board-a", "kind": "plate", "role": "plate", "thickness": 2, "clearance": 0},
             "regions": []
         }),
     )

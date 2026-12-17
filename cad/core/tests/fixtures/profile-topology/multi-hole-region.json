@@ -1,5 +1,5 @@
 {
-  "source": "cad/test/fixtures/live-numeric-plates-regression.json",
+  "source": "cad/core/tests/fixtures/profile-topology/multi-hole-region.json",
   "body": "plate",
   "region": 0,
   "outer": [

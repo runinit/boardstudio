@@ -4,6 +4,7 @@
     "id": "source-line-arc-tracer",
     "name": "Authored half disc",
     "boardId": "source-board",
+    "role": "plate",
     "thickness": 2.0,
     "pcb_source": {
       "contours": [

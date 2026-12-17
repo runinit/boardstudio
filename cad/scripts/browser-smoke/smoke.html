@@ -86,10 +86,11 @@ try {
   check('export_cached_assembly_json keeps the revision', built.revision === 7, built.revision);
   check('STEP is a Uint8Array of ISO-10303-21 text', built.step instanceof Uint8Array && built.step.length > 1000
     && new TextDecoder().decode(built.step.slice(0, 13)) === 'ISO-10303-21;', built.step?.length);
-  check('mesh buffers are equal-length Float32Arrays of whole triangles',
-    built.mesh.positions instanceof Float32Array && built.mesh.normals instanceof Float32Array
-    && built.mesh.positions.length > 0 && built.mesh.positions.length === built.mesh.normals.length
-    && built.mesh.positions.length % 9 === 0, built.mesh.positions?.length);
+  check('per-body mesh buffers are equal-length Float32Arrays of whole triangles',
+    built.mesh === undefined && built.bodies.length === 1
+    && built.bodies[0].positions instanceof Float32Array && built.bodies[0].normals instanceof Float32Array
+    && built.bodies[0].positions.length > 0 && built.bodies[0].positions.length === built.bodies[0].normals.length
+    && built.bodies[0].positions.length % 9 === 0, built.bodies[0]?.positions?.length);
 
   const { sha: builtSha, model } = await readVerifiedStep(built.step);
   check('read_step_model reports millimetre bounds', near(model.bounds.min, [0, 0, 0], 1e-4) && near(model.bounds.max, [20, 20, 2], 1e-4),
@@ -123,6 +124,7 @@ try {
 
   const assembly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0), plate(9, 8)] }), JSON.stringify(['', '']), false);
   check('export_cached_assembly_json returns one STEP and per-body meshes', assembly.revision === 9 && assembly.step.length > 1000
+    && assembly.mesh === undefined
     && assembly.bodies.length === 2 && assembly.bodies.every(body => body.positions instanceof Float32Array && body.positions.length > 0),
     assembly.bodies?.length);
   const { model: importedAssembly } = await readVerifiedStep(assembly.step);
@@ -143,6 +145,13 @@ try {
     && printable.bodies[0].positions.length % 9 === 0);
   check('stale keycap STEP request is refused explicitly',
     /Invalid CAD input:.*unknown field `export`/.test(rejection(() => build_keycaps({ revision: 6, specs: [spec], export: true })) ?? ''));
+  check('non-object keycap input is refused explicitly',
+    /Invalid CAD input: expected an object/.test(rejection(() => build_keycaps(null)) ?? '')
+    && /Invalid CAD input: expected an object/.test(rejection(() => build_keycaps([])) ?? ''));
+  const hiddenExport = { revision: 6, specs: [spec] };
+  Object.defineProperty(hiddenExport, 'export', { value: true });
+  check('non-enumerable keycap export flag is refused explicitly',
+    /Invalid CAD input:.*unknown field `export`/.test(rejection(() => build_keycaps(hiddenExport)) ?? ''));
 
   const identityMatrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
   const shiftedMatrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,5,1];
