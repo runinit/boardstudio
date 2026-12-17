@@ -155,5 +155,4 @@ mod tests {
             Some(Tool::Offset)
         );
     }
-
 }

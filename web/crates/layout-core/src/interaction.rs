@@ -26,10 +26,7 @@ impl CanvasMode {
     }
 
     pub fn is_pick(self) -> bool {
-        matches!(
-            self,
-            Self::PickingSplayOrigin | Self::PickingMatrixAnchor
-        )
+        matches!(self, Self::PickingSplayOrigin | Self::PickingMatrixAnchor)
     }
 
     pub fn is_placing(self) -> bool {

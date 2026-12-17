@@ -96,7 +96,6 @@ fn board_world_transform_roundtrips_pose_rotation_and_elevation() {
     }
 }
 
-
 fn live_bridge_document() -> ProjectDoc {
     use crate::workspace::test_support::switch_document;
     let mut document = switch_document("live-bridge", "Live bridge", &["a", "b"]);

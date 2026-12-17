@@ -100,7 +100,3 @@ pub fn pointer_location(
         y_fraction,
     })
 }
-
-#[cfg(test)]
-mod tests {
-}

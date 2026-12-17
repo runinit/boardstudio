@@ -13,12 +13,12 @@ use boardstudio_web_ui_model::split_focus;
 use boardstudio_web_ui_model::tree::{SelectionSource, tree_cell_anchor_for_owner};
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::AssemblyClientPick;
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::AssemblyViewer3d;
-use boardstudio_web_ui_shared::viewport_3d::camera::CameraMorphTween;
-use boardstudio_web_ui_shared::viewport_3d::geometry::enabled_board_reference;
-use boardstudio_web_ui_shared::viewport_3d::geometry::procedural_part_for_pick;
 use boardstudio_web_ui_shared::viewport_3d::bridge::{
     Viewport3dPickAtClient, Viewport3dPointOnPlaneAtClient,
 };
+use boardstudio_web_ui_shared::viewport_3d::camera::CameraMorphTween;
+use boardstudio_web_ui_shared::viewport_3d::geometry::enabled_board_reference;
+use boardstudio_web_ui_shared::viewport_3d::geometry::procedural_part_for_pick;
 use dioxus::prelude::*;
 use std::{rc::Rc, sync::Arc};
 
@@ -274,11 +274,7 @@ pub(super) fn use_layout_assembly(
             preview
                 .part_for_current_pick(accepted, id, None)
                 .or_else(|| {
-                    procedural_part_for_pick(
-                        &preview.resolved_document,
-                        &model.active_board_id,
-                        id,
-                    )
+                    procedural_part_for_pick(&preview.resolved_document, &model.active_board_id, id)
                 })
         };
         // The original reference is from pointer-down. Retry at release on a miss.

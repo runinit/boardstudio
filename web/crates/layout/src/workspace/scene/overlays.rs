@@ -1,15 +1,13 @@
 use super::inputs::{CanvasSelectionState, LayoutCanvasInputs, OutlineOverlay};
+use crate::anchor_badge;
 use crate::mirrored_pair_geometry;
-use crate::objects::{
-    LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession,
-};
+use crate::objects;
+use crate::objects::{LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession};
 use crate::outline::{OutlineDraftCanvasOverlay, OutlineInspectorData, OutlineRuntimeHandle};
 use crate::part_placement::PartPlacementSession;
 use crate::screen_scale::ui_px_to_world;
 use crate::workspace::canvas::snap_origins;
 use crate::workspace::canvas_adapter::matrix_snap_parameters;
-use crate::anchor_badge;
-use crate::objects;
 use boardstudio_application::{
     ReadModel, Scope,
     interactions::{SnapGuide, SnapGuideKind, SnapGuideLine},
