@@ -137,6 +137,36 @@ class CheckReductionTests(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("FORBID-SYMBOL FAIL", bad.stdout)
 
+    def test_via_reports_each_wave_and_the_cumulative_total(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base, mid = _init_sample_repo(repo)
+            (repo / "src/foo.rs").write_text("pub fn keep() {}\n// trailing note\n", encoding="utf-8")
+            _git(repo, "add", "src/foo.rs")
+            _git(repo, "commit", "-q", "-m", "comment only")
+            head = _git(repo, "rev-parse", "HEAD")
+
+            res = _run_gate(repo, base, head, "--via", mid)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn(f"Reduction Gate ({base} -> {mid}) [wave 1/2]", res.stdout)
+            self.assertIn(f"Reduction Gate ({mid} -> {head}) [wave 2/2]", res.stdout)
+            self.assertIn(f"Reduction Gate ({base} -> {head}) [cumulative]", res.stdout)
+            self.assertIn("REDUCTION GATE PASSED.", res.stdout)
+
+    def test_via_surfaces_a_wave_failure_even_when_cumulative_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base, mid = _init_sample_repo(repo)
+            (repo / "src/foo.rs").write_text("pub fn keep() {}\npub fn added() {}\n", encoding="utf-8")
+            _git(repo, "add", "src/foo.rs")
+            _git(repo, "commit", "-q", "-m", "add prod line")
+            head = _git(repo, "rev-parse", "HEAD")
+
+            res = _run_gate(repo, base, head, "--via", mid)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("[wave 2/2] Production Rust net delta +1 exceeds limit +0", res.stdout)
+            self.assertIn("REDUCTION GATE FAILED", res.stdout)
+
     def test_passing_gates_print_counts_and_matched_file_totals(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

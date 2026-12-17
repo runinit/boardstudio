@@ -386,6 +386,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verify clean-slate reduction budgets and deletion manifests.")
     parser.add_argument("--base", required=True, help="Base git ref (e.g. dev or 5aae86ff4).")
     parser.add_argument("--head", default="HEAD", help="Head git ref (default: HEAD).")
+    parser.add_argument("--via", action="append", default=[],
+                        help="Intermediate boundary ref (repeatable): report LOC per wave "
+                        "base->via->...->head plus the cumulative base->head total.")
     parser.add_argument(
         "--max-prod-delta",
         type=int,
@@ -449,7 +452,6 @@ def main() -> int:
             limit = min(0, max_val) if target is None else 0
         return limit, target
 
-    deltas, file_add, file_del, upward_imports = compute_diff_stats(args.base, args.head)
     labels = {
         "prod_rust": ("Production Rust", *_limit_and_target(args.max_prod_delta, args.target_prod_delta, True)),
         "test_rust": ("Test Rust", *_limit_and_target(args.max_test_delta, args.target_test_delta, True)),
@@ -464,33 +466,46 @@ def main() -> int:
             failures.append("cargo fmt --all --check failed (format code before running LOC gates)")
             print("FORMAT FAIL: cargo fmt --all --check exited non-zero")
 
-    print(f"Reduction Gate ({args.base} -> {args.head})")
-    print("-" * 74)
-    for cat, (label, limit, target) in labels.items():
-        added, deleted, net = deltas[cat]
-        if cat == "test_rust" and args.advisory_test:
-            t_note = f", target {target:+8}" if target is not None else ""
-            print(f"{label:18} +{added:7} -{deleted:7} net {net:+8}  (advisory{t_note})  [ADVISORY]")
-            continue
-        ok = net <= limit
-        status = "PASS" if ok else "FAIL"
-        if target is not None:
-            t_status = "TARGET MET" if net <= target else "ADVISORY"
-            print(
-                f"{label:18} +{added:7} -{deleted:7} net {net:+8}  "
-                f"(limit {limit:+8}, target {target:+8})  [{status} | {t_status}]"
-            )
-        else:
-            print(f"{label:18} +{added:7} -{deleted:7} net {net:+8}  (limit {limit:+8})  [{status}]")
-        if not ok:
-            failures.append(f"{label} net delta {net:+d} exceeds limit {limit:+d}")
+    def _report_loc(seg_base: str, seg_head: str, tag: str):
+        deltas, file_add, file_del, upward = compute_diff_stats(seg_base, seg_head)
+        print(f"Reduction Gate ({seg_base} -> {seg_head}){tag}")
+        print("-" * 74)
+        for cat, (label, limit, target) in labels.items():
+            added, deleted, net = deltas[cat]
+            if cat == "test_rust" and args.advisory_test:
+                t_note = f", target {target:+8}" if target is not None else ""
+                print(f"{label:18} +{added:7} -{deleted:7} net {net:+8}  (advisory{t_note})  [ADVISORY]")
+                continue
+            ok = net <= limit
+            status = "PASS" if ok else "FAIL"
+            if target is not None:
+                t_status = "TARGET MET" if net <= target else "ADVISORY"
+                print(
+                    f"{label:18} +{added:7} -{deleted:7} net {net:+8}  "
+                    f"(limit {limit:+8}, target {target:+8})  [{status} | {t_status}]"
+                )
+            else:
+                print(f"{label:18} +{added:7} -{deleted:7} net {net:+8}  (limit {limit:+8})  [{status}]")
+            if not ok:
+                failures.append(f"{tag.strip() + ' ' if tag else ''}{label} net delta "
+                                f"{net:+d} exceeds limit {limit:+d}")
 
-    growing = sorted(
-        ((file_add[p] - file_del[p], p) for p in set(file_add) | set(file_del) if file_add[p] - file_del[p] >= 100),
-        reverse=True,
-    )
-    if growing:
-        print("Top growing prod files: " + ", ".join(f"{p} ({net:+d})" for net, p in growing[:3]))
+        growing = sorted(
+            ((file_add[p] - file_del[p], p) for p in set(file_add) | set(file_del)
+             if file_add[p] - file_del[p] >= 100),
+            reverse=True,
+        )
+        if growing:
+            print("Top growing prod files: " + ", ".join(f"{p} ({net:+d})" for net, p in growing[:3]))
+        return deltas, file_add, file_del, upward
+
+    refs = [args.base, *args.via, args.head]
+    if args.via:
+        for index in range(len(refs) - 1):
+            _report_loc(refs[index], refs[index + 1], f" [wave {index + 1}/{len(refs) - 1}]")
+    # Structural checks below always evaluate the cumulative diff; only the LOC tables split per wave.
+    deltas, file_add, file_del, upward_imports = _report_loc(
+        args.base, args.head, " [cumulative]" if args.via else "")
 
     if args.must_delete:
         del_norms = [p.rstrip("/") for p in args.must_delete]
