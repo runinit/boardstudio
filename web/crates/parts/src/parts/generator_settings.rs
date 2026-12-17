@@ -263,16 +263,15 @@ fn input_value(value: &Value, kind: &str) -> String {
     }
 }
 
-pub async fn prepare_generator_candidate(
+pub fn prepare_generator_candidate(
     definition: PartDefinition,
     schema: BTreeMap<String, Value>,
     edits: BTreeMap<String, Value>,
 ) -> Result<PartDefinition, String> {
     let candidate = apply_input(&definition, &schema, &edits)?;
-    let normalized = catalogue::normalize_generator_definition(candidate).await?;
+    let normalized = catalogue::normalize_generator_definition(candidate)?;
     let Some(_drawings) =
         crate::presentation::footprint_graphics::generator_drawings(normalized.clone(), None, None)
-            .await
             .map_err(|error| format!("Generator preview failed: {error}"))?
     else {
         return Err("The retained generator did not produce a preview for this definition.".into());
@@ -324,7 +323,7 @@ fn GeneratorForm(
         .map(|generator| generator.source.clone())
         .unwrap_or_default();
     let schema = use_resource(use_reactive((&generator_source,), |(source,)| async move {
-        catalogue::generator_parameter_schema(&source).await
+        catalogue::generator_parameter_schema(&source)
     }));
     let schema_result = schema.read().clone();
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());

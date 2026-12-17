@@ -165,7 +165,6 @@ pub(super) async fn load_single_preview(
         .as_ref()
         .ok_or(PreviewFailure::Unsupported)?;
     let defaults = footprint_graphics::generator_preview_defaults(&generator.source)
-        .await
         .map_err(PreviewFailure::Failed)?
         .ok_or(PreviewFailure::Unsupported)?;
     let defaults = (
@@ -178,7 +177,6 @@ pub(super) async fn load_single_preview(
     // React draws the library envelope separately from generator graphics.
     let drawings =
         footprint_graphics::generator_drawings((*definition).clone(), None, keycap.map(|_| false))
-            .await
             .map_err(PreviewFailure::Failed)?
             .ok_or(PreviewFailure::Unsupported)?;
     let outline = if let Some(size) = keycap.filter(|_| include_keycap) {

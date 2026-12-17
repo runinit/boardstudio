@@ -174,8 +174,7 @@ pub async fn resolve(
                 .extend(member.generator_parameters.clone());
         }
         member.definition =
-            super::super::catalogue::normalize_generator_definition(member.definition.clone())
-                .await?;
+            super::super::catalogue::normalize_generator_definition(member.definition.clone())?;
     }
     Ok(members)
 }

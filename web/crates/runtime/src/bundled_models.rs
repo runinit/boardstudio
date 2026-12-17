@@ -33,7 +33,7 @@ pub(crate) fn model_extension(filename: &str) -> Option<&'static str> {
     }
 }
 
-pub async fn is_generator_source(source: &str) -> Result<bool, String> {
+pub fn is_generator_source(source: &str) -> Result<bool, String> {
     Ok(boardstudio_core_kernel::generators::is_generator(source))
 }
 
@@ -73,7 +73,7 @@ fn supported_generator(definition: &boardstudio_model::model::PartDefinition) ->
 }
 
 /// Model assets rendered by every generator-backed part and assembly member of a document.
-pub async fn generated_model_ids(
+pub fn generated_model_ids(
     document: &boardstudio_model::model::ProjectDoc,
 ) -> Result<Vec<String>, String> {
     use boardstudio_core_kernel::generators::model_asset_ids;
@@ -140,7 +140,7 @@ pub async fn generated_model_ids(
 /// Resolves model assets used by every standalone footprint definition. Like the reference
 /// `modelFiles`, an unused definition is resolved with a default standalone part, while
 /// definitions with instances resolve once per part.
-pub async fn footprint_export_model_ids(
+pub fn footprint_export_model_ids(
     document: &boardstudio_model::model::ProjectDoc,
 ) -> Result<Vec<String>, String> {
     use boardstudio_core_kernel::generators::model_asset_ids;
@@ -190,7 +190,7 @@ pub async fn footprint_export_model_ids(
 
 /// Resolve the generator-authored model bindings. Assembly authoring calls this when a
 /// designer chooses to edit model defaults for a generated component.
-pub async fn model_bindings(
+pub fn model_bindings(
     definition: &boardstudio_model::model::PartDefinition,
     part: &boardstudio_model::model::Part,
 ) -> Result<Vec<boardstudio_model::model::PartModel>, String> {

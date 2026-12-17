@@ -110,7 +110,7 @@ pub(super) fn use_generator_preview(
         let ticket = task.get().wrapping_add(1);
         task.set(ticket);
         spawn(async move {
-            let result = prepare_generator_candidate(base, schema, next).await;
+            let result = prepare_generator_candidate(base, schema, next);
             if !alive.get() || task.get() != ticket || !ctx.is_current() {
                 return;
             }

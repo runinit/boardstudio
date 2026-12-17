@@ -30,17 +30,17 @@ pub(super) fn clear_test_templates() {
 }
 
 #[cfg(not(test))]
-async fn normalize_prepared_definition(
+fn normalize_prepared_definition(
     definition: boardstudio_model::model::PartDefinition,
 ) -> Result<boardstudio_model::model::PartDefinition, String> {
-    boardstudio_web_catalogue::bundled::normalize_matrix_definition(definition).await
+    boardstudio_web_catalogue::bundled::normalize_matrix_definition(definition)
 }
 
 /// Native lifecycle tests exercise controller admission and settlement, not generator
 /// normalization, so prepared definitions pass through unstamped like the retired browser
 /// harness's port.
 #[cfg(test)]
-async fn normalize_prepared_definition(
+fn normalize_prepared_definition(
     definition: boardstudio_model::model::PartDefinition,
 ) -> Result<boardstudio_model::model::PartDefinition, String> {
     Ok(definition)
@@ -54,7 +54,7 @@ pub(super) async fn prepare_matrix_definitions(
     owner_is_current: impl Fn() -> bool,
 ) -> Result<Option<PreparedMatrix>, String> {
     #[cfg(not(test))]
-    let templates = boardstudio_web_catalogue::bundled::load_matrix_templates(reversible).await?;
+    let templates = boardstudio_web_catalogue::bundled::load_matrix_templates(reversible)?;
     #[cfg(test)]
     let templates = {
         std::future::poll_fn(|_| {
@@ -74,7 +74,7 @@ pub(super) async fn prepare_matrix_definitions(
         if !owner_is_current() {
             return Ok(None);
         }
-        *definition = normalize_prepared_definition(definition.clone()).await?;
+        *definition = normalize_prepared_definition(definition.clone())?;
         if !owner_is_current() {
             return Ok(None);
         }

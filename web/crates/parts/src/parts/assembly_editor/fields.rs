@@ -362,7 +362,7 @@ fn AssemblyMemberFields(
                     properties: None,
                     generator_parameters: Some(std::mem::take(&mut generator_parameters)),
                 };
-                let models = match crate::bundled_models::model_bindings(&definition, &part).await {
+                let models = match crate::bundled_models::model_bindings(&definition, &part) {
                     Ok(models) => models,
                     Err(error) => {
                         import_feedback.set(Some(error));

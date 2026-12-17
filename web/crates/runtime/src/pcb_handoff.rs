@@ -58,7 +58,7 @@ pub async fn build_handoff(
     model_document
         .parts
         .retain(|part| board.part_ids.contains(&part.id));
-    let model_ids = crate::bundled_models::footprint_export_model_ids(&model_document).await;
+    let model_ids = crate::bundled_models::footprint_export_model_ids(&model_document);
     is_current()?;
     let model_ids = model_ids?;
     let (mut model_paths, mut model_files) =
