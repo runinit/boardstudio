@@ -32,11 +32,14 @@ use crate::workspace::use_case_workspace_state;
 #[cfg(not(target_arch = "wasm32"))]
 use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
-use boardstudio_core_mechanical::mechanical::change::{MechanicalTarget, MountCollection};
+use boardstudio_core_mechanical::mechanical::change::MechanicalTarget;
+#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_core_mechanical::mechanical::change::MountCollection;
 use boardstudio_core_mechanical::mechanical::datums::EnclosureDatums;
 use boardstudio_core_mechanical::mechanical::live_interference::battery_section::{
     BatteryVerticalSection, SectionCutLine,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
 use boardstudio_model::model::{
     BatteryPlacement, CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture,
@@ -737,6 +740,7 @@ pub(crate) fn battery_fit_fixture() -> BatteryFitResult {
 }
 
 /// Generic 2.2 mm-bore boss mount; ids and positions stay visible at call sites.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn boss_mount(id: &str, x: f64, y: f64) -> Mount {
     Mount {
         id: id.into(),
@@ -749,6 +753,7 @@ pub(crate) fn boss_mount(id: &str, x: f64, y: f64) -> Mount {
 }
 
 /// Shared authored suspension pair plus one screw closure mount for draft seeds.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn authored_mount_config() -> MechanicalConfiguration {
     let mut config = default_mech_config("board");
     config.mounts = vec![boss_mount("s1", 20.0, 20.0), boss_mount("s2", 60.0, 40.0)];
@@ -811,6 +816,7 @@ pub(crate) fn split_pair_shell(
 }
 
 /// Partner-half boss mount that blocks mirrored placement of a linked item.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn partner_blocker_mount(at: Vec2) -> Mount {
     Mount {
         boss_diameter: Some(6.0),
@@ -820,6 +826,7 @@ pub(crate) fn partner_blocker_mount(at: Vec2) -> Mount {
 }
 
 /// Manually placed `w × h × t` battery cell with a 2 mm cable.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn manual_cell(w: f64, h: f64, t: f64, at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
     manual_battery(Some(2.0), Vec3 { x: w, y: h, z: t }, at, cable_exit)
 }
@@ -830,6 +837,7 @@ pub(crate) fn sw9_rigid_battery_doc(id: &str, at: Vec2, cable_exit: Vec2) -> Pro
 }
 
 /// Suspension-collection placement item sharing the standard boss geometry.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn suspension_mount_item(id: &str, x: f64, y: f64) -> PlacementItem {
     PlacementItem::Mount {
         mount: boss_mount(id, x, y),
@@ -838,6 +846,7 @@ pub(crate) fn suspension_mount_item(id: &str, x: f64, y: f64) -> PlacementItem {
 }
 
 /// Closure-collection placement item sharing the standard boss geometry.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn closure_mount_item(id: &str, x: f64, y: f64) -> PlacementItem {
     PlacementItem::Mount {
         mount: boss_mount(id, x, y),

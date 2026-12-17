@@ -866,15 +866,13 @@ fn collect_pcb_holes(
     }
 }
 
-/// Resolver-free core of `collect_part_geometry`: collects part geometry
-/// into `keepouts` and returns the [`PartGeometry`], recording diagnostics
-/// through `diagnostics`/`generation_blocked`.
+/// Collects part geometry into `keepouts` and returns the [`PartGeometry`],
+/// recording diagnostics through `diagnostics`/`generation_blocked`.
 ///
 /// `plate_contours` carries the in-progress plate cutouts: the resolver path
 /// passes `Some` so cutouts accumulate onto the assembly's contours, while
 /// resolver-free paths (which never read them back) pass `None` to skip the
-/// bookkeeping. Plate-cutout unioning stays with the resolver wrapper above
-/// so its diagnostics keep their exact order.
+/// bookkeeping.
 #[allow(clippy::too_many_arguments)]
 pub fn collect_part_geometry_inner(
     document: &ProjectDoc,

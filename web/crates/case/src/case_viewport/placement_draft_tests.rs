@@ -3,25 +3,27 @@ use super::*;
 use crate::shared_viewer::Viewport3dCommand;
 use crate::test_support::{
     PlacementBag, battery_test_doc, centered_battery_doc, gasket_architecture, load_mounting_hole,
-    magnetic_rails_test_doc, magnets_closure_spec as magnets_closure, manual_cell,
-    mock_bridge_with_pose, mount_controller_dom, mount_placement_bag, mount_placement_view_dom,
-    partner_blocker_mount as partner_blocker, placement_test_doc, rect_board_doc, rigid_shell_mech,
-    split_pair_instances, split_pair_shell, sw9_rigid_battery_doc as sw9_battery_doc,
+    magnetic_rails_test_doc, magnets_closure_spec as magnets_closure, mock_bridge_with_pose,
+    mount_controller_dom, mount_placement_bag, mount_placement_view_dom, placement_test_doc,
+    rect_board_doc, split_pair_instances, split_pair_shell,
+    sw9_rigid_battery_doc as sw9_battery_doc,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::test_support::{SettingsBag, mount_settings_bag, mount_toolbar_dom, settle_dom};
+use crate::test_support::{
+    SettingsBag, manual_cell, mount_settings_bag, mount_toolbar_dom,
+    partner_blocker_mount as partner_blocker, rigid_shell_mech, settle_dom,
+};
 use boardstudio_application::Resolution;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_model::model::{
     CaseClosureSpec, ClosureMount, ClosureMountKind, EditOperation, EnclosureArchitecture,
-    HardwareConfiguration, MagneticRailAnchor, MechanicalConfiguration, MechanicalGasketSupport,
-    MechanicalGasketTrack, MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance,
-    ProjectDoc, SharedEnclosureSpec,
+    HardwareConfiguration, MagneticRailAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
+    Mount, MountKind, PhysicalBoardInstance, ProjectDoc, SharedEnclosureSpec,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_model::model::{MechanicalAssembly, MechanicalConfiguration, MechanicalMirrorPair};
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 #[cfg(not(target_arch = "wasm32"))]
