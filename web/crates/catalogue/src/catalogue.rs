@@ -759,16 +759,6 @@ mod generator_tests {
             assert_eq!(params.get("side"), Some(&json!("B")), "{source}");
         }
     }
-
-    /// The async wrappers do no asynchronous work, so one poll completes them.
-    fn futures_lite_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(value) => value,
-            std::task::Poll::Pending => panic!("generator wrapper suspended"),
-        }
-    }
 }
 
 fn search_aliases(definition: &PartDefinition) -> &'static str {

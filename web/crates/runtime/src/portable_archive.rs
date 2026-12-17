@@ -126,9 +126,7 @@ pub fn pack_prepared(prepared: &PreparedArchive) -> Result<Vec<u8>, String> {
     )
 }
 
-pub fn unpack_prepared(
-    bytes: &[u8],
-) -> Result<(String, Vec<archive::ArchiveAssetBuffer>, Vec<Vec<u8>>), String> {
+pub fn unpack_prepared(bytes: &[u8]) -> Result<archive::UnpackedProject, String> {
     archive::unpack_project(bytes)
 }
 

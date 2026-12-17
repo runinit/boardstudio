@@ -231,15 +231,14 @@ fn explicit_steps_survive_pitch_edits_and_compaction_drops_only_removed_records(
     matrix["columnLayout"] = json!([{}, {"spread": -5.0, "stagger": 2.0}, {"spread": 30.0}]);
     matrix["rowLayout"] = json!([{}, {"padding": 0.0}, {"padding": -4.0}]);
     let set = |engine: &mut CoreEngine, revision: u64, matrix: Value| {
-        let reply = fixture::commit_json(
+        fixture::commit_json(
             engine,
             "steps",
             revision,
             &[],
             json!({"kind":"set-matrix","matrix":matrix}),
         )
-        .expect("steps");
-        reply
+        .expect("steps")
     };
     let initial = set(&mut engine, 0, matrix);
     let mut matrix = initial["document"]["matrices"][0].clone();

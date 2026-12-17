@@ -100,8 +100,8 @@ fn archive_edges_refuse_bad_inputs_and_round_trip_assets() {
     )
     .expect("pack foreign files with wrong bytes");
     archive::unpack_project(&wrong).expect_err("wrong asset bytes are refused");
-    let truncated = vec![old[..old.len() - 12].to_vec()];
-    archive::unpack_project(&truncated[0]).expect_err("truncation is refused");
+    let truncated = old[..old.len() - 12].to_vec();
+    archive::unpack_project(&truncated).expect_err("truncation is refused");
 
     // KiCad layouts pack to a single archive; one path twice is refused.
     let kicad = archive::pack_files(

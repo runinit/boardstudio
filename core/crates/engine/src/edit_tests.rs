@@ -445,7 +445,7 @@ mod matrix_protocol_tests {
 
     #[test]
     fn draft_request_is_stateless_and_invalid_batches_fail_atomically() {
-        let mut engine = CoreEngine::default();
+        let engine = CoreEngine::default();
         let matrix: Matrix = serde_json::from_value(draft("ok", 1)).unwrap();
         let (revision, matrix_scenes) = engine.project_matrices(0, vec![matrix]).unwrap();
         assert_eq!(revision, 0);
