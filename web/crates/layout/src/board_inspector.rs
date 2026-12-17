@@ -1,9 +1,7 @@
 //! The Layout board-level Inspector and its accepted-session rename action.
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Lifecycle, ReadModel, Resolution, Scope,
-};
-use boardstudio_model::model::{Contour, CornerStyle, EditOperation, Operation, OutlineFeature};
+use boardstudio_application::{AcceptedSnapshot, Lifecycle, ReadModel, Resolution, Scope};
+use boardstudio_model::model::{Contour, CornerStyle, Operation, OutlineFeature};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
 use boardstudio_web_ui_shared::inspector_primitives::{
@@ -113,26 +111,22 @@ pub fn use_board_inspector(
             let board_id = owner.board_id.clone();
             let name = name.to_owned();
             let resolver_name = name.clone();
-            let resolver = EditResolver::new("board-name", move |accepted: &AcceptedSnapshot| {
-                let mut document = accepted.document.as_ref().clone();
-                let Some(board) = document
-                    .boards
-                    .iter_mut()
-                    .find(|board| board.id == board_id)
-                else {
-                    return Resolution::Retire("The board no longer exists.".into());
-                };
-                if board.name == resolver_name {
-                    return Resolution::Unchanged;
-                }
-                board.name = resolver_name.clone();
-                Resolution::submit(
-                    vec![board_id.clone()],
-                    EditOperation::ReplaceDocument {
-                        document: Box::new(document),
-                    },
-                )
-            });
+            let resolver = move |accepted: &AcceptedSnapshot| {
+                Resolution::replace_document(accepted, |_, document| {
+                    let Some(board) = document
+                        .boards
+                        .iter_mut()
+                        .find(|board| board.id == board_id)
+                    else {
+                        return Err("The board no longer exists.".into());
+                    };
+                    if board.name == resolver_name {
+                        return Ok(None);
+                    }
+                    board.name = resolver_name.clone();
+                    Ok(Some(vec![board_id.clone()]))
+                })
+            };
             let result = runtime.commit("board-name", resolver);
             failure.set(result.err());
         }

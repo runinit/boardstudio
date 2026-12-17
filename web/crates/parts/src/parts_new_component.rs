@@ -1,6 +1,6 @@
 //! Parts-private custom-component creation through the edit ticket.
 
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::PartDefinition;
 
 mod ui {
@@ -132,10 +132,9 @@ pub fn accepted_project_definition(
 /// the definition identity is made unique against the definitions that exist then, and
 /// the replacement is cloned from the accepted document, so a create queued behind
 /// another edit never reverts it.
-pub fn new_component_resolver(base: String) -> EditResolver {
-    crate::parts_custom_definition::replace_document_resolver(
-        "parts-new-component",
-        move |accepted, replacement| {
+pub fn new_component_resolver(base: String) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |accepted, replacement| {
             let definition_id = non_colliding_id(&base, &accepted.document.definitions)
                 .ok_or("Could not allocate a unique component identity.")?;
             let definition = custom_definition(
@@ -143,9 +142,9 @@ pub fn new_component_resolver(base: String) -> EditResolver {
                 accepted.document.definitions.len() + 1,
             )?;
             replacement.definitions.push(definition);
-            Ok(vec![definition_id])
-        },
-    )
+            Ok(Some(vec![definition_id]))
+        })
+    }
 }
 
 /// The definition this create landed, read from the accepted document at the landing:

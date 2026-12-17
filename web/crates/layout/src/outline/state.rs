@@ -11,9 +11,7 @@ use crate::{
     outline_settings::{OutlineEdit, envelope_margin, generated_feature, generated_settings},
     runtime::Runtime,
 };
-use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
-};
+use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope};
 use boardstudio_model::model::{
     Contour, EditOperation, OutlineConnection, OutlineFeature, OutlineGap, OutlineRepairSettings,
     OutlineSettings, Part, ProjectDoc, Vec2,
@@ -560,18 +558,15 @@ pub fn commit_outline_action(
         _ => String::new(),
     };
     let ids = target_ids(&action);
-    let result = runtime.commit(
-        "layout-outline",
-        EditResolver::new("layout-outline", move |_| {
-            Resolution::submit_with_transaction_id(
-                ids.clone(),
-                tx_id.clone(),
-                EditOperation::ApplyOutlineEdit {
-                    edit: Box::new(edit.clone()),
-                },
-            )
-        }),
-    );
+    let result = runtime.commit("layout-outline", move |_| {
+        Resolution::submit_with_transaction_id(
+            ids.clone(),
+            tx_id.clone(),
+            EditOperation::ApplyOutlineEdit {
+                edit: Box::new(edit.clone()),
+            },
+        )
+    });
     if is_version_name {
         let mut version_ui = ui.version_ui;
         let name = runtime

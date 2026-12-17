@@ -1,8 +1,7 @@
 use super::super::modules_catalogue_logic::ModuleEntry;
 use super::super::state::{PartsSelection, PartsSelectionGeneration};
-use crate::parts_custom_definition::replacement_commit;
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope, SnapshotToken};
 use boardstudio_model::model::{
     EditOperation, ModuleAttachment as AttachmentKind, ModuleConnection, ModuleDefinition,
     MountedModule, PartDefinition, Side, Vec2, VikRole,
@@ -337,79 +336,73 @@ fn attachment_resolver(
     instance: MountedModule,
     definition: ModuleDefinition,
     connector: Option<PartDefinition>,
-) -> EditResolver {
-    EditResolver::new(
-        "attach-mounted-module",
-        move |accepted: &AcceptedSnapshot| {
-            // ADR-0005: the queued attach resolves against the accepted document —
-            // session + document via ScopedOwner, never token or revision.
-            let owner = ScopedOwner::lineage(scope.clone());
-            if !owner.matches_document(accepted)
-                || !accepted
-                    .document
-                    .boards
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        // ADR-0005: the queued attach resolves against the accepted document —
+        // session + document via ScopedOwner, never token or revision.
+        let owner = ScopedOwner::lineage(scope.clone());
+        if !owner.matches_document(accepted)
+            || !accepted
+                .document
+                .boards
+                .iter()
+                .any(|board| board.id == scope.board_id)
+        {
+            return Resolution::Retire("The selected PCB is no longer available.".into());
+        }
+        if connector.is_none()
+            && instance.connection.as_ref().is_some_and(|connection| {
+                !eligible_host_connectors(accepted, &scope.board_id)
                     .iter()
-                    .any(|board| board.id == scope.board_id)
-            {
-                return Resolution::Retire("The selected PCB is no longer available.".into());
+                    .any(|(id, _)| id == &connection.host_connector_part_id)
+            })
+        {
+            return Resolution::Retire(
+                "The selected VIK host connector is no longer available on this PCB.".into(),
+            );
+        }
+        let latest = accepted
+            .document
+            .module_definitions
+            .iter()
+            .find(|latest| latest.id == definition.id)
+            .unwrap_or(&definition);
+        if latest.source != definition.source
+            || latest.circuit != definition.circuit
+            || latest.interfaces != definition.interfaces
+        {
+            return Resolution::Retire("The module source or connector mapping changed.".into());
+        }
+        let mut mounted = instance.clone();
+        let mut suffix = 0_u64;
+        while accepted
+            .document
+            .modules
+            .iter()
+            .any(|item| item.id == mounted.id)
+            || accepted.document.parts.iter().any(|part| {
+                part.id == mounted.id || part.id == format!("{}/vik-host-connector", mounted.id)
+            })
+        {
+            suffix += 1;
+            mounted.id = format!("{}-{suffix}", instance.id);
+        }
+        if let Some(connection) = mounted.connection.as_mut() {
+            connection.bus_id = format!("vik/{}", mounted.id);
+            if connector.is_some() {
+                connection.host_connector_part_id = format!("{}/vik-host-connector", mounted.id);
             }
-            if connector.is_none()
-                && instance.connection.as_ref().is_some_and(|connection| {
-                    !eligible_host_connectors(accepted, &scope.board_id)
-                        .iter()
-                        .any(|(id, _)| id == &connection.host_connector_part_id)
-                })
-            {
-                return Resolution::Retire(
-                    "The selected VIK host connector is no longer available on this PCB.".into(),
-                );
-            }
-            let latest = accepted
-                .document
-                .module_definitions
-                .iter()
-                .find(|latest| latest.id == definition.id)
-                .unwrap_or(&definition);
-            if latest.source != definition.source
-                || latest.circuit != definition.circuit
-                || latest.interfaces != definition.interfaces
-            {
-                return Resolution::Retire(
-                    "The module source or connector mapping changed.".into(),
-                );
-            }
-            let mut mounted = instance.clone();
-            let mut suffix = 0_u64;
-            while accepted
-                .document
-                .modules
-                .iter()
-                .any(|item| item.id == mounted.id)
-                || accepted.document.parts.iter().any(|part| {
-                    part.id == mounted.id || part.id == format!("{}/vik-host-connector", mounted.id)
-                })
-            {
-                suffix += 1;
-                mounted.id = format!("{}-{suffix}", instance.id);
-            }
-            if let Some(connection) = mounted.connection.as_mut() {
-                connection.bus_id = format!("vik/{}", mounted.id);
-                if connector.is_some() {
-                    connection.host_connector_part_id =
-                        format!("{}/vik-host-connector", mounted.id);
-                }
-            }
-            let ids = vec![mounted.id.clone(), scope.board_id.clone()];
-            replacement_commit(
-                EditOperation::SetMountedModule {
-                    instance: Box::new(mounted),
-                    definition: Some(Box::new(latest.clone())),
-                    host_connector_definition: connector.clone().map(Box::new),
-                },
-                ids,
-            )
-        },
-    )
+        }
+        let ids = vec![mounted.id.clone(), scope.board_id.clone()];
+        Resolution::submit(
+            ids,
+            EditOperation::SetMountedModule {
+                instance: Box::new(mounted),
+                definition: Some(Box::new(latest.clone())),
+                host_connector_definition: connector.clone().map(Box::new),
+            },
+        )
+    }
 }
 
 fn eligible_host_connectors(snapshot: &AcceptedSnapshot, board_id: &str) -> Vec<(String, String)> {

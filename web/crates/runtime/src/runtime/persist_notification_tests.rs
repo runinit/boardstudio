@@ -1,7 +1,7 @@
 //! Native checks for the dirty slices and reports delivered on persist completion.
 use super::{RuntimeReport, persist_report, publish, take_notifications};
 use boardstudio_application::{
-    Completion, DirtySlices, EditResolver, Effect, OperationId, SaveAttemptId, SaveResult, Session,
+    Completion, DirtySlices, Effect, OperationId, Resolution, SaveAttemptId, SaveResult, Session,
 };
 use boardstudio_model::model::ProjectDoc;
 use std::cell::RefCell;
@@ -36,8 +36,9 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
     assert!(take_notifications(&notifications).is_empty());
 
     for (name, error) in [("Edited", None), ("Unsaved", Some("disk full"))] {
-        let resolver = EditResolver::rename_project("rename", name.into());
-        let command = session.commit_edit("rename", |accepted| resolver.resolve(accepted));
+        let command = session.commit_edit("rename", |accepted| {
+            Resolution::rename_project(accepted, name)
+        });
         assert!(command.result.is_ok());
         let save = save_attempt(&command.effects);
         let result = error.map_or(SaveResult::Committed, |error| {

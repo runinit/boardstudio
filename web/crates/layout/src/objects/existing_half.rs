@@ -1,10 +1,8 @@
 //! Owner-checked Layout action for linking copies of existing unpaired matrices.
 use crate::mirror_existing_half::prepare_existing_half;
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
-};
-use boardstudio_model::model::{EditOperation, PartKind, ProjectDoc, Vec2};
+use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope};
+use boardstudio_model::model::{PartKind, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
@@ -60,10 +58,9 @@ fn mirror_existing_half_resolver(
     matrix_ids: Vec<String>,
     axis_x: f64,
     id_pool: Vec<String>,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-mirror-existing-half",
-        move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |accepted, replacement| {
             let mut pool = id_pool.iter();
             let mut id_factory = || {
                 pool.next()
@@ -77,16 +74,14 @@ fn mirror_existing_half_resolver(
                 axis_x,
                 &mut id_factory,
             ) {
-                Ok(prepared) => Resolution::submit(
-                    matrix_ids.clone(),
-                    EditOperation::ReplaceDocument {
-                        document: Box::new(prepared.document),
-                    },
-                ),
-                Err(message) => Resolution::Retire(message),
+                Ok(prepared) => {
+                    *replacement = prepared.document;
+                    Ok(Some(matrix_ids.clone()))
+                }
+                Err(message) => Err(message),
             }
-        },
-    )
+        })
+    }
 }
 
 pub fn use_existing_half(

@@ -5,7 +5,7 @@ use super::matrix_preset::{
     MatrixPreset, SwitchOrientation, apply_preset, duplicate_variant, matrix_preset, switch_choices,
 };
 use super::{ScopedTreeContext, TreeContext};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{DiodeDirection, EditOperation, Matrix, PartDefinition, Vec2};
 use boardstudio_web_layout_core::matrix_preset_logic::resize;
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
@@ -88,23 +88,20 @@ impl MatrixInspectorHandle {
         if !nudge_session_is_ready(&runtime.model()) {
             return Err("The matrix is not ready to edit. Wait for the current operation to finish, then retry.".into());
         }
-        let resolver = EditResolver::new(
-            "layout-matrix-inspector",
-            move |accepted: &AcceptedSnapshot| {
-                let Some(matrix) = accepted
-                    .document
-                    .matrices
-                    .iter()
-                    .find(|matrix| matrix.id == id)
-                else {
-                    return Resolution::Retire("The selected matrix no longer exists.".into());
-                };
-                match build(accepted, matrix) {
-                    Ok(operation) => Resolution::submit(vec![matrix.id.clone()], operation),
-                    Err(message) => Resolution::Retire(message),
-                }
-            },
-        );
+        let resolver = move |accepted: &AcceptedSnapshot| {
+            let Some(matrix) = accepted
+                .document
+                .matrices
+                .iter()
+                .find(|matrix| matrix.id == id)
+            else {
+                return Resolution::Retire("The selected matrix no longer exists.".into());
+            };
+            match build(accepted, matrix) {
+                Ok(operation) => Resolution::submit(vec![matrix.id.clone()], operation),
+                Err(message) => Resolution::Retire(message),
+            }
+        };
         runtime.commit(label, resolver).map(|_| ())
     }
 

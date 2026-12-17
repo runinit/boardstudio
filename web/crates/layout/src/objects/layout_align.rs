@@ -1,9 +1,7 @@
 //! Layout Align toolbar controls and synchronous alignment execution.
 use super::{LayoutWorkspaceState, ScopedTreeContext, TreeContext};
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
-};
+use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope};
 use boardstudio_model::mirrored_half::matrix_counterparts;
 use boardstudio_model::model::{MatrixScene, Part, ProjectDoc, Vec2};
 use boardstudio_web_layout_core::layout_align_geometry::reference_choice;
@@ -385,8 +383,8 @@ fn align_resolver(
     moving_ids: Vec<String>,
     reference_id: String,
     command: AlignCommand,
-) -> EditResolver {
-    EditResolver::new("layout-align", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let doc = &accepted.document;
         if doc.parts.iter().all(|p| p.id != reference_id) {
             return Resolution::Retire("The alignment reference no longer exists.".into());
@@ -416,7 +414,7 @@ fn align_resolver(
                 None => Resolution::Retire("The aligned selection no longer exists.".into()),
             },
         }
-    })
+    }
 }
 
 #[cfg(test)]

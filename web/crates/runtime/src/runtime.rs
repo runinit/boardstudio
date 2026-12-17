@@ -321,10 +321,9 @@ mod case_reliability_tests;
 #[cfg(test)]
 pub(crate) fn commit_project_rename(runtime: &Rc<Runtime>, name: &str) {
     runtime
-        .commit(
-            "rename",
-            boardstudio_application::EditResolver::rename_project("rename", name.into()),
-        )
+        .commit("rename", |accepted: &AcceptedSnapshot| {
+            boardstudio_application::Resolution::rename_project(accepted, name)
+        })
         .unwrap();
 }
 
@@ -336,7 +335,7 @@ pub(crate) fn commit_revision_bump(
     name: &str,
 ) -> AcceptedSnapshot {
     runtime
-        .commit_with(label, |_| {
+        .commit(label, |_| {
             boardstudio_application::Resolution::submit(
                 vec![],
                 boardstudio_model::model::EditOperation::RenameProject { name: name.into() },

@@ -3,7 +3,7 @@
 //! through the inspector's plain edit handlers.
 use super::part_connections::{board_nets, net_on_board};
 use super::part_input_projection::{binding_schema, project, validate_parameter_value};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope, SnapshotToken};
 use boardstudio_model::model::{EditOperation, PressScanMode};
 use boardstudio_web_ui_model::wiring::PcbWiringSource;
 
@@ -117,9 +117,11 @@ pub fn PartSection(props: PartSectionProps) -> Element {
             let key = request.part_id.clone();
             let seed = runtime.operation().0;
             let Some(generator_source) = request.generator_source.clone() else {
-                let _ = net_failure.commit("pcb-part-net", Some(&key), || {
-                    super::part_net_resolver(request, false, seed)
-                });
+                let _ = net_failure.commit(
+                    "pcb-part-net",
+                    Some(&key),
+                    super::part_net_resolver(request, false, seed),
+                );
                 return;
             };
             if create {
@@ -143,9 +145,11 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 }
                 match classified {
                     Ok(is_generator_source) => {
-                        let _ = net_failure.commit("pcb-part-net", Some(&key), || {
-                            super::part_net_resolver(request, is_generator_source, seed)
-                        });
+                        let _ = net_failure.commit(
+                            "pcb-part-net",
+                            Some(&key),
+                            super::part_net_resolver(request, is_generator_source, seed),
+                        );
                     }
                     Err(message) => net_failure.set_error(Some(&key), message),
                 }
@@ -172,8 +176,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 return;
             }
             let key = request.part_id.clone();
-            let _ =
-                input_failure.commit("pcb-part-settings", Some(&key), || input_resolver(request));
+            let _ = input_failure.commit("pcb-part-settings", Some(&key), input_resolver(request));
         }
     });
     let for_part = |failure: &boardstudio_web_ui_shared::scoped_commit::ScopedCommit| {
@@ -647,8 +650,10 @@ fn axis_upper(axis: &str) -> &'static str {
     if axis == "x" { "X" } else { "Y" }
 }
 
-pub(super) fn input_resolver(request: PartInputEditRequest) -> EditResolver {
-    EditResolver::new("pcb-part-settings", move |accepted: &AcceptedSnapshot| {
+pub(super) fn input_resolver(
+    request: PartInputEditRequest,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let Some(projection) = project(&accepted.document, &request.board_id, &request.part_id)
         else {
             return Resolution::Retire(
@@ -779,5 +784,5 @@ pub(super) fn input_resolver(request: PartInputEditRequest) -> EditResolver {
                 })
             }
         }
-    })
+    }
 }

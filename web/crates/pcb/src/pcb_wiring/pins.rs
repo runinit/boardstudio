@@ -1,6 +1,6 @@
 //! Accepted selected-board assignment pin rows and lock edits.
 use super::PcbWiringSource;
-use boardstudio_application::EditResolver;
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_core_electronics::electrical::{ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
@@ -44,43 +44,48 @@ pub(super) fn pins_resolver(
     board_id: String,
     assignment_id: String,
     pin: Option<String>,
-) -> EditResolver {
-    super::mode::replace_document_resolver("pcb-wiring-pins", move |accepted, replacement| {
-        if !replacement.boards.iter().any(|board| board.id == board_id) {
-            return Err("The board was deleted.".into());
-        }
-        let plan = super::mode::resolve_preview_plan(&accepted.document, &board_id);
-        if !pin_edit_is_available(
-            &accepted.document,
-            &plan,
-            &board_id,
-            &assignment_id,
-            pin.as_deref(),
-        ) {
-            // Clearing a lock that no longer exists is already the desired state:
-            // leave the document untouched and the resolver resolves Unchanged.
-            let lock_gone = pin.is_none()
-                && !accepted.document.hardware.as_ref().is_some_and(|hardware| {
-                    hardware.boards.iter().any(|board| {
-                        board.board_id == board_id && board.locks.contains_key(&assignment_id)
-                    })
-                });
-            return if lock_gone {
-                Ok(Vec::new())
-            } else {
-                Err("The assignment or selected pin is no longer available on this board.".into())
-            };
-        }
-        if let Some(proposal) = propose_pin_lock(
-            &accepted.document,
-            &board_id,
-            &assignment_id,
-            pin.as_deref(),
-        ) {
-            *replacement = proposal;
-        }
-        Ok(vec![board_id.clone()])
-    })
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |accepted, replacement| {
+            if !replacement.boards.iter().any(|board| board.id == board_id) {
+                return Err("The board was deleted.".into());
+            }
+            let plan = super::mode::resolve_preview_plan(&accepted.document, &board_id);
+            if !pin_edit_is_available(
+                &accepted.document,
+                &plan,
+                &board_id,
+                &assignment_id,
+                pin.as_deref(),
+            ) {
+                // Clearing a lock that no longer exists is already the desired state:
+                // leave the document untouched and the resolver resolves Unchanged.
+                let lock_gone = pin.is_none()
+                    && !accepted.document.hardware.as_ref().is_some_and(|hardware| {
+                        hardware.boards.iter().any(|board| {
+                            board.board_id == board_id && board.locks.contains_key(&assignment_id)
+                        })
+                    });
+                return if lock_gone {
+                    Ok(Some(Vec::new()))
+                } else {
+                    Err(
+                        "The assignment or selected pin is no longer available on this board."
+                            .into(),
+                    )
+                };
+            }
+            if let Some(proposal) = propose_pin_lock(
+                &accepted.document,
+                &board_id,
+                &assignment_id,
+                pin.as_deref(),
+            ) {
+                *replacement = proposal;
+            }
+            Ok(Some(vec![board_id.clone()]))
+        })
+    }
 }
 
 pub fn assignments(source: &PcbWiringSource, plan: &ElectricalPlan) -> Vec<PcbWiringPinAssignment> {
@@ -406,24 +411,29 @@ mod tests {
     #[test]
     fn pins_resolver_unlocks_existing_locks_and_settles_stale_edits() {
         let locked = propose_pin_lock(&document(), BOARD, "row/0", Some("P3")).unwrap();
-        let unlock = pins_resolver(BOARD.into(), "row/0".into(), None);
 
-        let Resolution::Submit(command) = unlock.resolve(&snapshot(locked)) else {
+        let Resolution::Submit(command) =
+            pins_resolver(BOARD.into(), "row/0".into(), None)(&snapshot(locked))
+        else {
             panic!("unlocking an existing lock submits");
         };
         assert_eq!(command.target_ids, [BOARD]);
         assert!(
-            matches!(unlock.resolve(&snapshot(document())), Resolution::Unchanged),
+            matches!(
+                pins_resolver(BOARD.into(), "row/0".into(), None)(&snapshot(document())),
+                Resolution::Unchanged
+            ),
             "the lock is already gone, so clearing it is the desired state (ADR-0005)"
         );
         assert!(matches!(
-            pins_resolver("gone".into(), "row/0".into(), None).resolve(&snapshot(document())),
+            pins_resolver("gone".into(), "row/0".into(), None)(&snapshot(document())),
             Resolution::Retire(_)
         ));
         assert!(
             matches!(
-                pins_resolver(BOARD.into(), "row/9".into(), Some("P3".into()))
-                    .resolve(&snapshot(document())),
+                pins_resolver(BOARD.into(), "row/9".into(), Some("P3".into()))(&snapshot(
+                    document()
+                )),
                 Resolution::Retire(_)
             ),
             "a pin choice for an assignment the plan no longer has is refused"

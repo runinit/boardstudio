@@ -71,17 +71,14 @@ fn edited(runtime: &Rc<Runtime>, board_thickness: Option<f64>) -> AcceptedSnapsh
         document.boards[0].thickness = thickness;
     }
     runtime
-        .commit(
-            "rebind edit",
-            boardstudio_application::EditResolver::new("rebind edit", move |_| {
-                boardstudio_application::Resolution::submit(
-                    vec![],
-                    EditOperation::ReplaceDocument {
-                        document: Box::new(document.clone()),
-                    },
-                )
-            }),
-        )
+        .commit("rebind edit", move |_| {
+            boardstudio_application::Resolution::submit(
+                vec![],
+                EditOperation::ReplaceDocument {
+                    document: Box::new(document.clone()),
+                },
+            )
+        })
         .unwrap()
 }
 

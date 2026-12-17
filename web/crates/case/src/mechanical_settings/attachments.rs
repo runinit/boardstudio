@@ -178,7 +178,7 @@ fn commit_target<T, V: 'static>(
     mut select: impl FnMut(&mut ModularAttachments) -> Option<&mut T> + 'static,
     mut apply: impl FnMut(&mut T, V) + 'static,
 ) -> impl FnMut(V) + 'static {
-    send.commit_with(
+    send.commit_mapped(
         attachments,
         move |next, value| {
             if let Some(entry) = select(next) {

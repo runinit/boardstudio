@@ -2,7 +2,7 @@
 //! drive the real Session and Core through the native Runtime; the Library panel binds
 //! the resulting resolver to its name field.
 
-use boardstudio_application::EditResolver;
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_ui_model::ScopedOwner;
 use std::cell::Cell;
@@ -27,7 +27,7 @@ pub(crate) fn project_name_resolver(
     owner: &ScopedOwner,
     mounted: &Cell<bool>,
     value: &str,
-) -> Result<EditResolver, ProjectNameRejection> {
+) -> Result<impl FnOnce(&AcceptedSnapshot) -> Resolution + use<>, ProjectNameRejection> {
     if !mounted.get() {
         return Err(ProjectNameRejection::Unmounted);
     }
@@ -42,13 +42,13 @@ pub(crate) fn project_name_resolver(
     if name.is_empty() {
         return Err(ProjectNameRejection::Empty);
     }
-    Ok(EditResolver::rename_project("project-name", name))
+    Ok(move |accepted: &AcceptedSnapshot| Resolution::rename_project(accepted, name.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_model::model::{EditOperation, ProjectDoc};
+    use boardstudio_model::model::ProjectDoc;
     use std::rc::Rc;
 
     fn open(id: &str, name: &str) -> Rc<Runtime> {
@@ -85,15 +85,8 @@ mod tests {
     fn rename_lands_trimmed_and_same_name_changes_nothing() {
         let runtime = open("rename-lands", "Original");
         let current = owner(&runtime);
-        let accepted = runtime.model().accepted.unwrap();
         let resolver = project_name_resolver(&runtime, &current, &Cell::new(true), "  Renamed  ")
             .expect("rename admitted");
-        assert!(matches!(
-            resolver.resolve(&accepted),
-            boardstudio_application::Resolution::Submit(command)
-                if command.target_ids == [accepted.document.id.clone()]
-                    && command.operation == (EditOperation::RenameProject { name: "Renamed".into() })
-        ));
         runtime
             .commit("project-name", resolver)
             .expect("rename lands");

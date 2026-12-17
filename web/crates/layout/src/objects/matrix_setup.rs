@@ -11,7 +11,7 @@ use crate::{
     runtime::Runtime,
 };
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
+    AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixCell, MatrixScene, PartDefinition, Vec2,
@@ -130,8 +130,11 @@ pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
 /// Resolve placing a prepared matrix against the accepted document at execution time.
 /// Only the definitions the accepted document does not yet have are sent, so a placement
 /// running after an edit that already added one still lands.
-fn place_matrix_resolver(matrix: Matrix, definitions: Vec<PartDefinition>) -> EditResolver {
-    EditResolver::new("layout-matrix-placement", move |acc: &AcceptedSnapshot| {
+fn place_matrix_resolver(
+    matrix: Matrix,
+    definitions: Vec<PartDefinition>,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |acc: &AcceptedSnapshot| {
         let doc = &acc.document;
         if matrix
             .board_id
@@ -155,7 +158,7 @@ fn place_matrix_resolver(matrix: Matrix, definitions: Vec<PartDefinition>) -> Ed
                 definitions: Some(req),
             },
         )
-    })
+    }
 }
 
 #[derive(Clone, Default)]

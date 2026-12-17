@@ -8,7 +8,7 @@ use crate::test_support::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::test_support::{SettingsBag, mount_settings_bag, mount_toolbar_dom, settle_dom};
-use boardstudio_application::{EditResolver, Resolution};
+use boardstudio_application::Resolution;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
@@ -397,10 +397,9 @@ fn assert_rename_blocks_apply(doc: ProjectDoc, stage: fn(PlacementDraftControlle
     assert!(resolver.is_some());
 
     let renamed = runtime
-        .commit(
-            "rename",
-            EditResolver::rename_project("rename", "renamed".into()),
-        )
+        .commit("rename", |accepted: &AcceptedSnapshot| {
+            Resolution::rename_project(accepted, "renamed")
+        })
         .unwrap();
     assert_eq!(renamed.document.revision, before.document.revision + 1);
     assert_eq!(renamed.document.mechanical, before.document.mechanical);
@@ -433,7 +432,7 @@ fn external_undo_or_construction_change_marks_stale_and_blocks_apply() {
     let (runtime, scope, _) = open_placement_project(placement_test_doc());
     // Make an initial edit so Undo has a prior state to step back to.
     runtime
-        .commit_with("shift wall", |accepted| {
+        .commit("shift wall", |accepted| {
             let mut doc = (*accepted.document).clone();
             doc.mechanical.as_mut().unwrap().wall_thickness += 0.5;
             replace_document(doc)
@@ -517,7 +516,7 @@ fn regenerate_unpinned_refreshes_half_label_and_part_references() {
         .unwrap();
 
     let accepted_v2 = runtime
-        .commit_with("rename instance and part reference", |accepted| {
+        .commit("rename instance and part reference", |accepted| {
             let mut next = (*accepted.document).clone();
             next.hardware.as_mut().unwrap().instances[0].name = "Primary Left".into();
             next.parts
@@ -3342,7 +3341,7 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
         .expect("enter deferred session");
 
     let accepted_v2 = runtime
-        .commit_with("raise plate_to_pcb externally", |accepted| {
+        .commit("raise plate_to_pcb externally", |accepted| {
             let mut next = (*accepted.document).clone();
             next.mechanical.as_mut().unwrap().plate_to_pcb = 5.5;
             replace_document(next)
@@ -4454,7 +4453,7 @@ fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
 fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
     let (runtime, scope, _) = open_placement_project(centered_battery_doc());
     runtime
-        .commit_with("bump wall for undo", |accepted| {
+        .commit("bump wall for undo", |accepted| {
             let mut next = (*accepted.document).clone();
             next.mechanical.as_mut().unwrap().wall_thickness += 0.5;
             replace_document(next)

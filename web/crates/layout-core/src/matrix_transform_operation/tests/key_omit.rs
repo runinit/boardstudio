@@ -148,7 +148,7 @@ fn half_exception(mirror_id: &str, state: HalfExceptionState) -> EditOperation {
 }
 
 fn resolve(accepted: &AcceptedSnapshot, pair: &str, mirror: &str, omit: bool) -> Resolution {
-    key_half_exception_resolver(pair.into(), mirror.into(), omit).resolve(accepted)
+    key_half_exception_resolver(pair.into(), mirror.into(), omit)(accepted)
 }
 
 fn submitted(resolution: Resolution) -> EditOperation {
@@ -217,8 +217,7 @@ fn rejoin_resolves_an_omitted_key_without_a_scene_cell() {
     // canonical member the scene no longer shows.
     let accepted = snapshot(omitted(pair_doc(), MIRROR_MEMBER));
     // No scene cells exist, yet the Omitted override resolves the member.
-    let rejoin =
-        key_half_exception_at_resolver(DERIVED_MATRIX.into(), 0, 0, false).resolve(&accepted);
+    let rejoin = key_half_exception_at_resolver(DERIVED_MATRIX.into(), 0, 0, false)(&accepted);
     let operation = submitted(rejoin);
     assert_eq!(
         operation,

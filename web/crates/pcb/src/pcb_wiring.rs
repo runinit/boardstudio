@@ -3,7 +3,7 @@
 //! The inspector is one declarative component: every control commits a
 //! plain board/part edit synchronously through `Runtime::commit`, and each
 //! resolver revalidates against the accepted document it receives.
-use boardstudio_application::{AcceptedSnapshot, EditResolver};
+use boardstudio_application::{AcceptedSnapshot, BoxedResolve, Resolution};
 use boardstudio_core_electronics::electrical::{ElectricalMode, ElectricalPlan};
 
 use boardstudio_model::model::{
@@ -221,13 +221,13 @@ fn BoardWiring(
     let commit = {
         let source = source.clone();
         let board_failure = board_failure.clone();
-        move |label: &'static str, resolver: EditResolver| {
+        move |label: &'static str, resolver: BoxedResolve| {
             let runtime = store.runtime();
             board_failure.commit_if(
                 label,
                 None,
                 || guard_current(store, &runtime) && current_snapshot(&runtime, &source).is_some(),
-                || resolver,
+                resolver,
             );
         }
     };
@@ -247,7 +247,7 @@ fn BoardWiring(
             ) {
                 commit(
                     "pcb-wiring-pins",
-                    pins::pins_resolver(board_id.clone(), assignment_id, pin),
+                    Box::new(pins::pins_resolver(board_id.clone(), assignment_id, pin)),
                 );
             }
         }
@@ -426,7 +426,7 @@ fn BoardWiring(
                             if needs_review {
                                 mode_review.set(Some((board_id.clone(), revision, next_mode)));
                             } else {
-                                commit("pcb-wiring-mode", mode::mode_resolver(board_id.clone(), next_mode));
+                                commit("pcb-wiring-mode", Box::new(mode::mode_resolver(board_id.clone(), next_mode)));
                             }
                         }
                     },
@@ -461,7 +461,7 @@ fn BoardWiring(
                                     let board_id = board_id.clone();
                                     move |_| {
                                         mode_review.set(None);
-                                        commit("pcb-wiring-mode", mode::mode_resolver(board_id.clone(), next_mode));
+                                        commit("pcb-wiring-mode", Box::new(mode::mode_resolver(board_id.clone(), next_mode)));
                                     }
                                 },
                                 "Switch to {mode_display_label(next_mode)}"
@@ -491,7 +491,7 @@ fn BoardWiring(
                                 let board_id = board_id.clone();
                                 let plan = matching_plan.clone();
                                 move |_| if let Some(plan) = &plan {
-                                    commit("pcb-wiring-apply", mode::apply_resolver(board_id.clone(), (**plan).clone(), None));
+                                    commit("pcb-wiring-apply", Box::new(mode::apply_resolver(board_id.clone(), (**plan).clone(), None)));
                                 }
                             },
                             "Apply wiring"
@@ -545,7 +545,7 @@ fn BoardWiring(
                                 let plan = matching_plan.clone();
                                 let review = review.clone();
                                 move |_| if let Some(plan) = &plan {
-                                    commit("pcb-wiring-apply", mode::apply_resolver(board_id.clone(), (**plan).clone(), Some(review.clone())));
+                                    commit("pcb-wiring-apply", Box::new(mode::apply_resolver(board_id.clone(), (**plan).clone(), Some(review.clone()))));
                                 }
                             },
                             "Use automatic wiring"
@@ -900,47 +900,52 @@ fn part_net_resolver(
     request: PartNetEditRequest,
     is_generator_source: bool,
     seed: u64,
-) -> EditResolver {
-    mode::replace_document_resolver("pcb-part-net", move |accepted, replacement| {
-        let part = replacement
-            .parts
-            .iter()
-            .find(|part| part.id == request.part_id);
-        let definition = part.and_then(|part| {
-            replacement
-                .definitions
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |accepted, replacement| {
+            let part = replacement
+                .parts
                 .iter()
-                .find(|definition| definition.id == part.definition_id)
-        });
-        if definition.is_none_or(|definition| {
-            definition.id != request.definition_id
-                || definition
-                    .generator
-                    .as_ref()
-                    .map(|generator| &generator.source)
-                    != request.generator_source.as_ref()
-        }) {
-            return Err("The part was deleted or its definition changed.".into());
-        }
-        let intent = match &request.action {
-            PartNetEditAction::AssignPads { pad_ids, net_id } => PartNetIntent::AssignPads {
-                pad_ids: pad_ids.clone(),
-                net_id: net_id.clone(),
-            },
-            PartNetEditAction::CreateNet { name } => PartNetIntent::CreateNet {
-                net_id: fresh_net_id(&accepted.document, seed),
-                name: name.clone(),
-            },
-        };
-        *replacement = part_connections::propose(
-            &accepted.document,
-            &request.board_id,
-            &request.part_id,
-            is_generator_source,
-            intent,
-        )?;
-        Ok(vec![request.board_id.clone(), request.part_id.clone()])
-    })
+                .find(|part| part.id == request.part_id);
+            let definition = part.and_then(|part| {
+                replacement
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.id == part.definition_id)
+            });
+            if definition.is_none_or(|definition| {
+                definition.id != request.definition_id
+                    || definition
+                        .generator
+                        .as_ref()
+                        .map(|generator| &generator.source)
+                        != request.generator_source.as_ref()
+            }) {
+                return Err("The part was deleted or its definition changed.".into());
+            }
+            let intent = match &request.action {
+                PartNetEditAction::AssignPads { pad_ids, net_id } => PartNetIntent::AssignPads {
+                    pad_ids: pad_ids.clone(),
+                    net_id: net_id.clone(),
+                },
+                PartNetEditAction::CreateNet { name } => PartNetIntent::CreateNet {
+                    net_id: fresh_net_id(&accepted.document, seed),
+                    name: name.clone(),
+                },
+            };
+            *replacement = part_connections::propose(
+                &accepted.document,
+                &request.board_id,
+                &request.part_id,
+                is_generator_source,
+                intent,
+            )?;
+            Ok(Some(vec![
+                request.board_id.clone(),
+                request.part_id.clone(),
+            ]))
+        })
+    }
 }
 
 fn fresh_net_id(document: &ProjectDoc, operation: u64) -> String {

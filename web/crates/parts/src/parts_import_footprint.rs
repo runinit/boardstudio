@@ -1,7 +1,7 @@
 //! Parts-owned file import and acceptance reconciliation for source-owned KiCad footprints.
 
 use crate::parts_custom_definition::parts_document_owner;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::CompiledFootprint;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 
@@ -64,10 +64,12 @@ fn owner_matches(capture: &ImportCapture, owner: &ImportOwner) -> bool {
         && owner.workspace == Workspace::Parts
 }
 
-fn import_resolver(capture: ImportCapture, imported: CompiledFootprint) -> EditResolver {
-    crate::parts_custom_definition::replace_document_resolver(
-        "parts-import-footprint",
-        move |accepted, replacement| {
+fn import_resolver(
+    capture: ImportCapture,
+    imported: CompiledFootprint,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |accepted, replacement| {
             if !capture.owner.matches_document(accepted) {
                 return Err("The Parts project changed during import.".into());
             }
@@ -88,9 +90,9 @@ fn import_resolver(capture: ImportCapture, imported: CompiledFootprint) -> EditR
             definition.courtyard = imported.geometry.courtyard.clone();
             let id = definition.id.clone();
             replacement.definitions.push(definition);
-            Ok(vec![id])
-        },
-    )
+            Ok(Some(vec![id]))
+        })
+    }
 }
 
 #[cfg(test)]

@@ -272,7 +272,7 @@ mod selection_retention_tests {
             anchor: None,
             cells: vec![],
         };
-        let _ = runtime.commit_with("test fixed command", |_| {
+        let _ = runtime.commit("test fixed command", |_| {
             Resolution::submit_with_transaction_id(
                 vec![matrix.id.clone()],
                 "create-matrix",
@@ -357,7 +357,7 @@ mod selection_retention_tests {
             rotation: None,
             assemblies: vec![],
         });
-        let _ = runtime.commit_with("test fixed command", |_| {
+        let _ = runtime.commit("test fixed command", |_| {
             Resolution::submit_with_transaction_id(
                 vec!["matrix-main".into()],
                 "disable-key",

@@ -801,8 +801,7 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
         vec![partner_key_id.clone()],
         point(2.25, 1.0),
         Some(ResizeAxis::X),
-    )
-    .resolve(&accepted_snap) else {
+    )(&accepted_snap) else {
         panic!("expected derived partner selection to submit resize on authored source");
     };
     let via_partner = engine
@@ -856,8 +855,7 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
             vec![partner_key_id],
             point(1.5, 1.0),
             Some(ResizeAxis::X),
-        )
-        .resolve(&local_snap),
+        )(&local_snap),
         Resolution::Retire(_)
     ));
 }

@@ -296,7 +296,7 @@ fn profile_commit<V: 'static>(
     profile: &ExteriorProfileSpec,
     apply: impl FnMut(&mut ExteriorProfileSpec, V) + 'static,
 ) -> impl FnMut(V) + 'static {
-    send.commit_with(profile, apply, MechanicalSettingsPatch::SetExteriorProfile)
+    send.commit_mapped(profile, apply, MechanicalSettingsPatch::SetExteriorProfile)
 }
 
 fn angle_preset_row(

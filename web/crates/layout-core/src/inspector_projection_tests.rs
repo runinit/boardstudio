@@ -576,8 +576,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
         "pair/A".into(),
         MIRROR.into(),
         boardstudio_core::model::HalfExceptionState::Local,
-    )
-    .resolve(model.accepted.as_ref().unwrap());
+    )(model.accepted.as_ref().unwrap());
     let boardstudio_application::Resolution::Submit(local_command) = local_edit else {
         panic!("a linked item resolves to one typed Local edit");
     };

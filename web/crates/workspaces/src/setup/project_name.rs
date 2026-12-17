@@ -1,6 +1,6 @@
 //! Inline project-name draft & commit state for the Setup Guide.
 use crate::runtime::Runtime;
-use boardstudio_application::{EditResolver, SessionEpoch};
+use boardstudio_application::{AcceptedSnapshot, Resolution, SessionEpoch};
 use boardstudio_web_ui_model::use_app_store;
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -72,10 +72,9 @@ pub fn use_setup_project_name(runtime: Rc<Runtime>) -> SetupProjectNameEdit {
             draft.set(None);
             return;
         }
-        let res = runtime.commit(
-            "setup-project-name",
-            EditResolver::rename_project("setup-project-name", proposed),
-        );
+        let res = runtime.commit("setup-project-name", move |accepted: &AcceptedSnapshot| {
+            Resolution::rename_project(accepted, proposed)
+        });
         draft.set(None);
         failure.set(res.err().map(|msg| (epoch, id, msg)));
     });

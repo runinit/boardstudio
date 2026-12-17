@@ -5,14 +5,15 @@
 //! `Runtime::commit` without identity or settlement plumbing.
 use super::{PcbWiringResolution, PcbWiringSource, WiringPlanIdentity};
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, Resolution};
 use boardstudio_core_electronics::electrical::{self, ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// The accepted board plan matching `identity`; ADR-0005 `Unchanged` stays in `replace_document_resolver`.
+/// The accepted board plan matching `identity`; ADR-0005 `Unchanged` stays in
+/// [`Resolution::replace_document`].
 pub(crate) fn current_plan_for(
     resolution: &PcbWiringResolution,
     identity: &WiringPlanIdentity,
@@ -103,36 +104,11 @@ pub(super) fn board_mode(document: &ProjectDoc, board_id: &str) -> ElectricalMod
         .map_or(ElectricalMode::Matrix, |configuration| configuration.mode)
 }
 
-type DocumentEdit = Box<dyn Fn(&AcceptedSnapshot, &mut ProjectDoc) -> Result<Vec<String>, String>>;
-
-/// The shared `ReplaceDocument` resolver for board-wiring edits: clone the
-/// accepted document, apply `edit` (submit targets or retire reason), resolve
-/// `Unchanged` when the clone still equals the accepted document (ADR-0005).
-pub(super) fn replace_document_resolver(
-    name: &'static str,
-    edit: impl Fn(&AcceptedSnapshot, &mut ProjectDoc) -> Result<Vec<String>, String> + 'static,
-) -> EditResolver {
-    replace_document_resolver_boxed(name, Box::new(edit))
-}
-
-fn replace_document_resolver_boxed(name: &'static str, edit: DocumentEdit) -> EditResolver {
-    EditResolver::new(name, move |accepted: &AcceptedSnapshot| {
-        let mut replacement = accepted.document.as_ref().clone();
-        match edit(accepted, &mut replacement) {
-            Err(reason) => Resolution::Retire(reason),
-            Ok(_) if replacement == *accepted.document => Resolution::Unchanged,
-            Ok(target_ids) => Resolution::submit(
-                target_ids,
-                EditOperation::ReplaceDocument {
-                    document: Box::new(replacement),
-                },
-            ),
-        }
-    })
-}
-
-pub(super) fn mode_resolver(board_id: String, mode: ElectricalMode) -> EditResolver {
-    EditResolver::new("pcb-wiring-mode", move |accepted: &AcceptedSnapshot| {
+pub(super) fn mode_resolver(
+    board_id: String,
+    mode: ElectricalMode,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         if !accepted
             .document
             .boards
@@ -151,7 +127,7 @@ pub(super) fn mode_resolver(board_id: String, mode: ElectricalMode) -> EditResol
                 mode,
             },
         )
-    })
+    }
 }
 
 /// The plan an Apply click may use: current for the board's accepted mode and,
@@ -175,45 +151,47 @@ pub(super) fn apply_resolver(
     board_id: String,
     plan: ElectricalPlan,
     review: Option<super::connections::ExistingConnectionReview>,
-) -> EditResolver {
-    replace_document_resolver("pcb-wiring-apply", move |accepted, replacement| {
-        if !replacement.boards.iter().any(|board| board.id == board_id) {
-            return Err("The board was deleted.".into());
-        }
-        if plan
-            .controller_part_id
-            .as_ref()
-            .is_some_and(|id| !replacement.parts.iter().any(|part| &part.id == id))
-            || plan
-                .nets
-                .iter()
-                .flat_map(|net| &net.pins)
-                .any(|pin| !replacement.parts.iter().any(|part| part.id == pin.part_id))
-        {
-            return Err(
-                "A part used by this wiring plan was deleted. Resolve the plan again.".into(),
-            );
-        }
-        if board_mode(&accepted.document, &board_id) != plan.mode {
-            return Err("The board wiring mode changed. Resolve the plan again.".into());
-        }
-        if let Some(review) = &review {
-            if review
-                .nets
-                .iter()
-                .any(|reviewed| !replacement.nets.iter().any(|net| net.id == reviewed.id))
-            {
-                return Err("A reviewed connection net was deleted.".into());
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |accepted, replacement| {
+            if !replacement.boards.iter().any(|board| board.id == board_id) {
+                return Err("The board was deleted.".into());
             }
-            *replacement =
-                super::connections::release_reviewed_connections(&accepted.document, review);
-        } else {
-            let mut plan = plan.clone();
-            plan.revision = accepted.document.revision;
-            electrical::materialize(replacement, &plan)?;
-        }
-        Ok(vec![board_id.clone()])
-    })
+            if plan
+                .controller_part_id
+                .as_ref()
+                .is_some_and(|id| !replacement.parts.iter().any(|part| &part.id == id))
+                || plan
+                    .nets
+                    .iter()
+                    .flat_map(|net| &net.pins)
+                    .any(|pin| !replacement.parts.iter().any(|part| part.id == pin.part_id))
+            {
+                return Err(
+                    "A part used by this wiring plan was deleted. Resolve the plan again.".into(),
+                );
+            }
+            if board_mode(&accepted.document, &board_id) != plan.mode {
+                return Err("The board wiring mode changed. Resolve the plan again.".into());
+            }
+            if let Some(review) = &review {
+                if review
+                    .nets
+                    .iter()
+                    .any(|reviewed| !replacement.nets.iter().any(|net| net.id == reviewed.id))
+                {
+                    return Err("A reviewed connection net was deleted.".into());
+                }
+                *replacement =
+                    super::connections::release_reviewed_connections(&accepted.document, review);
+            } else {
+                let mut plan = plan.clone();
+                plan.revision = accepted.document.revision;
+                electrical::materialize(replacement, &plan)?;
+            }
+            Ok(Some(vec![board_id.clone()]))
+        })
+    }
 }
 
 /// The accepted snapshot while the editor is Ready, durable (Saved/Saving) and
@@ -334,16 +312,16 @@ mod tests {
     fn mode_resolver_retires_deleted_boards_skips_no_ops_and_submits_changes() {
         let accepted = snapshot(document());
         assert!(matches!(
-            mode_resolver("gone".into(), ElectricalMode::Direct).resolve(&accepted),
+            mode_resolver("gone".into(), ElectricalMode::Direct)(&accepted),
             Resolution::Retire(_)
         ));
         // ADR-0005: the board is already a matrix, so the edit settles Unchanged.
         assert!(matches!(
-            mode_resolver(BOARD.into(), ElectricalMode::Matrix).resolve(&accepted),
+            mode_resolver(BOARD.into(), ElectricalMode::Matrix)(&accepted),
             Resolution::Unchanged
         ));
         let Resolution::Submit(command) =
-            mode_resolver(BOARD.into(), ElectricalMode::Direct).resolve(&accepted)
+            mode_resolver(BOARD.into(), ElectricalMode::Direct)(&accepted)
         else {
             panic!("a real mode change submits");
         };
@@ -369,7 +347,7 @@ mod tests {
                 ..Default::default()
             });
         assert!(matches!(
-            mode_resolver(BOARD.into(), ElectricalMode::Direct).resolve(&snapshot(configured)),
+            mode_resolver(BOARD.into(), ElectricalMode::Direct)(&snapshot(configured)),
             Resolution::Unchanged
         ));
     }

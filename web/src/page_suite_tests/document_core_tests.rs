@@ -1,5 +1,4 @@
-use boardstudio_application::Durability;
-use boardstudio_application::EditResolver;
+use boardstudio_application::{AcceptedSnapshot, Durability, Resolution};
 use boardstudio_core::model::ProjectDoc;
 use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_runtime::runtime::test_hooks;
@@ -27,10 +26,9 @@ async fn commits_publish_before_the_latest_revision_is_durable() {
 
     for (revision, name) in [(1, "First"), (2, "Second"), (3, "Latest")] {
         let accepted = runtime
-            .commit(
-                "rename",
-                EditResolver::rename_project("rename", name.into()),
-            )
+            .commit("rename", |accepted: &AcceptedSnapshot| {
+                Resolution::rename_project(accepted, name)
+            })
             .expect("rename commits synchronously");
         assert_eq!(accepted.document.name, name);
         assert_eq!(accepted.document.revision, revision);

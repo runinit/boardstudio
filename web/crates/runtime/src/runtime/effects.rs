@@ -4,7 +4,7 @@
 use super::*;
 use crate::runtime_report::persist_report;
 use boardstudio_application::{
-    CommandOutcome, CommitOutcome, EditResolver, GestureBegin, GestureEndOutcome,
+    AcceptedSnapshot, CommandOutcome, CommitOutcome, GestureBegin, GestureEndOutcome,
     MatrixCellSelection, Resolution, SelectionMode, SessionStep,
 };
 use boardstudio_model::model::{EditOperation, Position, Vec2};
@@ -21,15 +21,9 @@ pub(super) const SESSION_SLICES: DirtySlices = DirtySlices::DOCUMENT
 
 impl Runtime {
     /// Resolve against the current accepted snapshot and return the in-memory result.
+    /// `resolve` runs once against the snapshot Core will apply the resolved
+    /// command to (ADR-0005); pass a synchronous `impl FnOnce` closure.
     pub fn commit(
-        self: &Rc<Self>,
-        label: &str,
-        resolver: EditResolver,
-    ) -> Result<AcceptedSnapshot, String> {
-        self.commit_with(label, |accepted| resolver.resolve(accepted))
-    }
-
-    pub fn commit_with(
         self: &Rc<Self>,
         label: &str,
         resolve: impl FnOnce(&AcceptedSnapshot) -> Resolution,

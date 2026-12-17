@@ -265,7 +265,7 @@ pub(super) fn GeneratorQuickOptions(
                                 .with_workspace(workspace()),
                             "parts-generator-quick-option",
                             Some(&definition_id),
-                            || generator_apply_resolver(owner, candidate, changed),
+                            generator_apply_resolver(owner, candidate, changed),
                         );
                     }
                     Err(error) => failure.set(Some(error)),

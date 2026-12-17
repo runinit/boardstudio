@@ -17,7 +17,7 @@ use crate::parts;
 use crate::placement_types::PlacementHalf;
 use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
+    AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_core_kernel::case::readers::body_mount_drills;
 #[cfg(test)]

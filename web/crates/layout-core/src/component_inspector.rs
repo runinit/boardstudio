@@ -2,7 +2,7 @@ pub mod layout_component_edits;
 
 use super::companion_placement::{layout_relationship_summary, part_anchor_summary};
 use super::inspector_types as inspector;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, ReadModel, Resolution};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Resolution};
 use boardstudio_model::model::{EditOperation, HalfExceptionState, PartKind, PartOutline};
 use boardstudio_web_ui_model::tree as objects;
 use std::collections::{BTreeMap, BTreeSet};
@@ -290,47 +290,42 @@ pub fn mirrored_half_state_resolver(
     pair_id: String,
     mirror_id: String,
     state: HalfExceptionState,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-mirrored-half-state",
-        move |accepted: &AcceptedSnapshot| {
-            let Some(pair) = accepted
-                .document
-                .mirrored_pairs
-                .iter()
-                .find(|pair| pair.id == pair_id)
-            else {
-                return Resolution::Retire("The mirrored pair no longer exists.".into());
-            };
-            let Some((_, override_state)) = boardstudio_model::mirrored_half::pair_derivation(
-                &accepted.document,
-                pair,
-                &mirror_id,
-            ) else {
-                return Resolution::Retire("The linked part no longer exists.".into());
-            };
-            let current = match override_state {
-                Some(boardstudio_model::mirrored_half::MirrorOverride::Local(_)) => {
-                    HalfExceptionState::Local
-                }
-                Some(boardstudio_model::mirrored_half::MirrorOverride::Omitted) => {
-                    HalfExceptionState::Omitted
-                }
-                None | Some(boardstudio_model::mirrored_half::MirrorOverride::CompanionPose(_)) => {
-                    HalfExceptionState::Linked
-                }
-            };
-            if current == state {
-                return Resolution::Unchanged;
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let Some(pair) = accepted
+            .document
+            .mirrored_pairs
+            .iter()
+            .find(|pair| pair.id == pair_id)
+        else {
+            return Resolution::Retire("The mirrored pair no longer exists.".into());
+        };
+        let Some((_, override_state)) =
+            boardstudio_model::mirrored_half::pair_derivation(&accepted.document, pair, &mirror_id)
+        else {
+            return Resolution::Retire("The linked part no longer exists.".into());
+        };
+        let current = match override_state {
+            Some(boardstudio_model::mirrored_half::MirrorOverride::Local(_)) => {
+                HalfExceptionState::Local
             }
-            Resolution::submit(
-                vec![pair_id.clone(), mirror_id.clone()],
-                EditOperation::SetHalfException {
-                    pair_id: pair_id.clone(),
-                    mirror_id: mirror_id.clone(),
-                    state,
-                },
-            )
-        },
-    )
+            Some(boardstudio_model::mirrored_half::MirrorOverride::Omitted) => {
+                HalfExceptionState::Omitted
+            }
+            None | Some(boardstudio_model::mirrored_half::MirrorOverride::CompanionPose(_)) => {
+                HalfExceptionState::Linked
+            }
+        };
+        if current == state {
+            return Resolution::Unchanged;
+        }
+        Resolution::submit(
+            vec![pair_id.clone(), mirror_id.clone()],
+            EditOperation::SetHalfException {
+                pair_id: pair_id.clone(),
+                mirror_id: mirror_id.clone(),
+                state,
+            },
+        )
+    }
 }

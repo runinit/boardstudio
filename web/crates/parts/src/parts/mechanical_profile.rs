@@ -1,6 +1,6 @@
 //! Center-workspace manual mechanical profile draft and accepted edit.
 
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_core_mechanical_base::mechanical::{
     default_plate_thickness, generator_switch_family, mounting_datum,
 };
@@ -8,9 +8,7 @@ use boardstudio_model::model::{
     MechanicalBuiltinProfile, MechanicalPartProfile, MechanicalSwitchFamily, PartDefinition,
 };
 
-use crate::parts_custom_definition::{
-    CapturedPartsOwner, replace_document_resolver, upsert_definition,
-};
+use crate::parts_custom_definition::{CapturedPartsOwner, upsert_definition};
 
 pub(crate) const PROFILE_GONE: &str = "This part definition no longer exists.";
 
@@ -84,27 +82,29 @@ pub fn mechanical_profile_resolver(
     definition: PartDefinition,
     profile: MechanicalPartProfile,
     port_interfaces: Option<Vec<boardstudio_model::model::PortInterface>>,
-) -> EditResolver {
-    replace_document_resolver("parts-mechanical-profile", move |_, replacement| {
-        // The captured catalogue definition is only the seed: if the project gained
-        // this definition while the editor was open, the accepted one wins and only
-        // the profile is set on it. A project-owned definition must still exist.
-        let existing = replacement
-            .definitions
-            .iter()
-            .find(|item| item.id == definition_id);
-        let mut target = match (source, existing) {
-            (_, Some(existing)) => existing.clone(),
-            (ProfileDefinitionSource::Project, None) => return Err(PROFILE_GONE.into()),
-            (_, None) => definition.clone(),
-        };
-        target.mechanical_profile = Some(profile.clone());
-        if let Some(interfaces) = &port_interfaces {
-            target.port_interfaces = interfaces.clone();
-        }
-        upsert_definition(replacement, target);
-        Ok(vec![definition_id.clone()])
-    })
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |_, replacement| {
+            // The captured catalogue definition is only the seed: if the project gained
+            // this definition while the editor was open, the accepted one wins and only
+            // the profile is set on it. A project-owned definition must still exist.
+            let existing = replacement
+                .definitions
+                .iter()
+                .find(|item| item.id == definition_id);
+            let mut target = match (source, existing) {
+                (_, Some(existing)) => existing.clone(),
+                (ProfileDefinitionSource::Project, None) => return Err(PROFILE_GONE.into()),
+                (_, None) => definition.clone(),
+            };
+            target.mechanical_profile = Some(profile.clone());
+            if let Some(interfaces) = &port_interfaces {
+                target.port_interfaces = interfaces.clone();
+            }
+            upsert_definition(replacement, target);
+            Ok(Some(vec![definition_id.clone()]))
+        })
+    }
 }
 
 pub fn initial_profile(
@@ -654,7 +654,7 @@ pub(crate) mod ui {
                                 .with_workspace(workspace()),
                             "parts-mechanical-profile",
                             None,
-                            || resolver,
+                            resolver,
                         );
                         if outcome.is_some_and(|result| result.is_ok()) {
                             on_close.call(());

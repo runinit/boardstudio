@@ -5,11 +5,9 @@ use super::model_transform::{
     valid_transform_value,
 };
 use super::{PartsSelection, PartsSelectionGeneration};
-use crate::parts_custom_definition::{
-    CapturedPartsOwner, replace_document_resolver, upsert_definition,
-};
+use crate::parts_custom_definition::{CapturedPartsOwner, upsert_definition};
 use crate::{presentation::WorkspaceState, runtime::Runtime};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::{PartDefinition, PartModel};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, TOUCH_CLS};
@@ -58,27 +56,30 @@ fn model_resolver(
         &mut boardstudio_model::model::ProjectDoc,
     ) -> Result<(), String>
     + 'static,
-) -> EditResolver {
-    replace_document_resolver("parts-component-model", move |_, document| {
-        let existing = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == original.id)
-            .cloned();
-        if project_owned_at_start && existing.is_none() {
-            return Err(
-                "This project component was removed. Re-select it before editing its model.".into(),
-            );
-        }
-        let mut definition = existing.unwrap_or_else(|| original.clone());
-        if definition.id != original.id || definition.generator.is_some() {
-            return Err("This selection is not a regular component definition.".into());
-        }
-        let target = vec![original.id.clone()];
-        update(&mut definition, document)?;
-        upsert_definition(document, definition);
-        Ok(target)
-    })
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |_, document| {
+            let existing = document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == original.id)
+                .cloned();
+            if project_owned_at_start && existing.is_none() {
+                return Err(
+                    "This project component was removed. Re-select it before editing its model."
+                        .into(),
+                );
+            }
+            let mut definition = existing.unwrap_or_else(|| original.clone());
+            if definition.id != original.id || definition.generator.is_some() {
+                return Err("This selection is not a regular component definition.".into());
+            }
+            let target = vec![original.id.clone()];
+            update(&mut definition, document)?;
+            upsert_definition(document, definition);
+            Ok(Some(target))
+        })
+    }
 }
 
 fn initial_model(definition: &PartDefinition) -> Option<PartModel> {
@@ -90,7 +91,7 @@ fn model_edit_resolver(
     project_owned: bool,
     asset_id: String,
     intent: ModelEditIntent,
-) -> EditResolver {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
     model_resolver(original, project_owned, move |definition, _| {
         let models = definition
             .models
@@ -312,7 +313,7 @@ pub fn ComponentModelEditor(
                 LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-component-model",
                 Some(&generation.to_string()),
-                || resolver,
+                resolver,
             );
         });
     };
@@ -368,7 +369,7 @@ pub fn ComponentModelEditor(
                 LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-component-model",
                 Some(&generation.to_string()),
-                || resolver,
+                resolver,
             );
         }
     });

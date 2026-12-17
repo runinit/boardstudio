@@ -9,7 +9,7 @@ use crate::objects::{
     TreeContext,
     matrix_preset::{missing_definitions, switch_choices},
 };
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::mirrored_half::{derived_matrix, matrix_in_same_board_pair};
 use boardstudio_model::model::{
     EditOperation, Follow, Matrix, MatrixAnchor, MatrixScene, MatrixSplayAffect, PartDefinition,
@@ -18,10 +18,6 @@ use boardstudio_model::model::{
 use boardstudio_web_catalogue::bundled::reversible_layout;
 use boardstudio_web_layout_core::{matrix_by_id, scene_by_id, scene_cell_in};
 use std::collections::HashSet;
-
-pub(super) fn resolver(f: impl Fn(&AcceptedSnapshot) -> Resolution + 'static) -> EditResolver {
-    EditResolver::new("layout-matrix-transform", f)
-}
 
 pub(super) struct EditSpec {
     pub matrix_id: String,
@@ -35,7 +31,7 @@ pub(super) struct EditSpec {
 }
 
 /// Resolve one field edit against the accepted document when the edit runs.
-pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
+pub(super) fn edit_resolver(spec: EditSpec) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
     let EditSpec {
         matrix_id,
         board_id,
@@ -46,7 +42,7 @@ pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
         affect,
         catalogue,
     } = spec;
-    resolver(move |accepted| {
+    move |accepted: &AcceptedSnapshot| {
         let doc = &accepted.document;
         let Some(matrix) = matrix_by_id(doc, &matrix_id) else {
             if derived_matrix(doc, &matrix_id).is_some() {
@@ -136,7 +132,7 @@ pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
             *definitions = Some(missing);
         }
         Resolution::submit(vec![matrix.id.clone()], op)
-    })
+    }
 }
 
 /// The field projection of the selected matrix, row, column or key.

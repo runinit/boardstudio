@@ -1,9 +1,7 @@
 //! Scoped edits for the authored geometry fields of a project part definition.
 
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};
-use boardstudio_model::model::{
-    EditOperation, Pad, PadShape, PartDefinition, PartKind, ProjectDoc, Vec2,
-};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
+use boardstudio_model::model::{Pad, PadShape, PartDefinition, PartKind, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 
 pub(crate) const DEFINITION_GONE: &str = "This part definition no longer exists.";
@@ -63,7 +61,7 @@ mod ui {
                 LiveOwner::document(runtime.scope().as_ref()),
                 "parts-definition-field",
                 None,
-                || resolver,
+                resolver,
             );
         });
         let (width, height, _) = courtyard_bounds(&definition.courtyard);
@@ -322,10 +320,6 @@ pub(crate) fn unique_suffixed_id_capped(root: &str, used: impl Fn(&str) -> bool)
         .find(|candidate| !used(candidate))
 }
 
-pub(crate) fn replacement_commit(operation: EditOperation, target_ids: Vec<String>) -> Resolution {
-    Resolution::submit(target_ids, operation)
-}
-
 /// Replace the definition with the same id, or append it as a new project definition.
 pub(crate) fn upsert_definition(document: &mut ProjectDoc, definition: PartDefinition) {
     if let Some(existing) = document
@@ -339,44 +333,24 @@ pub(crate) fn upsert_definition(document: &mut ProjectDoc, definition: PartDefin
     }
 }
 
-/// The shared `ReplaceDocument` resolver: clone the accepted document, apply `edit`
-/// (returning submit target ids or the retire reason), resolve `Unchanged` when the
-/// clone still equals the accepted document (ADR-0005), else submit the replacement.
-pub(crate) fn replace_document_resolver(
-    name: &'static str,
-    edit: impl Fn(&AcceptedSnapshot, &mut ProjectDoc) -> Result<Vec<String>, String> + 'static,
-) -> EditResolver {
-    EditResolver::new(name, move |accepted: &AcceptedSnapshot| {
-        let mut replacement = accepted.document.as_ref().clone();
-        match edit(accepted, &mut replacement) {
-            Err(reason) => Resolution::Retire(reason),
-            Ok(_) if replacement == *accepted.document => Resolution::Unchanged,
-            Ok(target_ids) => replacement_commit(
-                EditOperation::ReplaceDocument {
-                    document: Box::new(replacement),
-                },
-                target_ids,
-            ),
-        }
-    })
-}
-
 fn definition_field_resolver(
     definition_id: String,
     edit: DefinitionEdit,
     pad_id_seed: u64,
-) -> EditResolver {
-    replace_document_resolver("parts-definition-field", move |_, replacement| {
-        let mut target_ids = vec![definition_id.clone()];
-        apply_definition_edit(
-            replacement,
-            &definition_id,
-            &mut target_ids,
-            &edit,
-            pad_id_seed,
-        )?;
-        Ok(target_ids)
-    })
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |_, replacement| {
+            let mut target_ids = vec![definition_id.clone()];
+            apply_definition_edit(
+                replacement,
+                &definition_id,
+                &mut target_ids,
+                &edit,
+                pad_id_seed,
+            )?;
+            Ok(Some(target_ids))
+        })
+    }
 }
 
 /// Apply one field edit in place. `Err` is the retire reason.

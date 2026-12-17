@@ -1,5 +1,5 @@
 //! Layer edit requests and their resolver.
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope, SnapshotToken};
 use boardstudio_model::keymap::{LayerReference, zmk_binding};
 use boardstudio_model::model::{
     EditOperation, EncoderDirection, KeymapChange, MacroStep, ProjectDoc,
@@ -123,8 +123,8 @@ pub(crate) fn layer_resolver(
     scope: Scope,
     request: KeymapLayerOperation,
     seed: u64,
-) -> EditResolver {
-    EditResolver::new("keymap-layer", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         if !accepted
             .document
             .boards
@@ -203,7 +203,7 @@ pub(crate) fn layer_resolver(
             vec![scope.board_id.clone()],
             EditOperation::EditKeymap { change },
         )
-    })
+    }
 }
 
 #[cfg(test)]
@@ -297,19 +297,16 @@ mod tests {
             wait_ms: 40,
         };
         let before = rt
-            .commit(
-                "test-macro",
-                EditResolver::new("test-macro", move |_: &AcceptedSnapshot| {
-                    Resolution::submit(
-                        vec!["board".into()],
-                        EditOperation::EditKeymap {
-                            change: KeymapChange::SaveMacro {
-                                value: value.clone(),
-                            },
+            .commit("test-macro", move |_: &AcceptedSnapshot| {
+                Resolution::submit(
+                    vec!["board".into()],
+                    EditOperation::EditKeymap {
+                        change: KeymapChange::SaveMacro {
+                            value: value.clone(),
                         },
-                    )
-                }),
-            )
+                    },
+                )
+            })
             .unwrap();
         assert!(rt.commit("keymap-layer", stale_request).is_err());
         assert_eq!(rt.model().accepted.unwrap().token, before.token);

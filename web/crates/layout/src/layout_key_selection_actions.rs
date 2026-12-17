@@ -2,7 +2,7 @@
 use crate::objects;
 use crate::runtime::Runtime;
 use crate::selection::SelectionAdapter;
-use boardstudio_application::{EditResolver, ReadModel, Resolution, Scope, SelectionMode};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Resolution, Scope, SelectionMode};
 use boardstudio_model::model::EditOperation;
 use boardstudio_web_layout_core::{
     canonical_matrix_member,
@@ -221,7 +221,7 @@ pub fn SelectedKeysActions() -> Element {
             *retained.borrow_mut() = Some((current_owner.clone(), captured.clone(), current_write));
             let selected_ids = captured.ids.clone();
             let board_id = current_owner.scope.board_id.clone();
-            let resolver = EditResolver::new("selected-keys-action", move |accepted| {
+            let resolver = move |accepted: &AcceptedSnapshot| {
                 if cross_matrix_key_targets(accepted, &board_id, &captured.ids).as_ref()
                     != Some(&captured.keys)
                 {
@@ -239,11 +239,11 @@ pub fn SelectedKeysActions() -> Element {
                     },
                 };
                 Resolution::submit(captured.keys.cells.keys().cloned().collect(), operation)
-            });
+            };
             let Ok(accepted) = commit.commit(
                 "selected-keys-action",
                 Some(&current_write.to_string()),
-                || resolver,
+                resolver,
             ) else {
                 return;
             };

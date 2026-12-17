@@ -9,7 +9,7 @@ use crate::anchor_pick::{
     anchor_pick_candidates, pick_commit, preview_anchor_poses,
 };
 use crate::canvas_interaction::{CanvasMode, LayoutInteraction};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Resolution, SnapshotToken};
 use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{Matrix, MatrixScene, Pose2, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::transform_feedback::{FeedbackDelta, FeedbackEvent, FeedbackState};
@@ -53,8 +53,8 @@ fn pick_resolver(
     commit: PickCommit,
     token: SnapshotToken,
     revision: u64,
-) -> EditResolver {
-    EditResolver::new("layout-anchor-pick", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         if accepted.token != token || accepted.document.revision != revision {
             return Resolution::Retire("The anchor target is no longer available.".into());
         }
@@ -67,7 +67,7 @@ fn pick_resolver(
             _ => return Resolution::Retire("The selection can no longer anchor.".into()),
         };
         Resolution::submit(vec![owner], commit.operation.clone())
-    })
+    }
 }
 
 fn toggle_rail_anchor_pick(

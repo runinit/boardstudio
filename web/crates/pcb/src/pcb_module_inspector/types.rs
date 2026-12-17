@@ -1,5 +1,5 @@
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, MountedModule, VikSignal};
 use boardstudio_web_ui_model::{
     state::ComponentPlacementAction,
@@ -125,8 +125,8 @@ pub(super) fn module_resolver(
     scope: Scope,
     module_id: String,
     operation: EditOperation,
-) -> EditResolver {
-    EditResolver::new("pcb-module", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let Some(module) = accepted
             .document
             .modules
@@ -186,5 +186,5 @@ pub(super) fn module_resolver(
             _ => {}
         }
         Resolution::submit(vec![module_id.clone()], operation.clone())
-    })
+    }
 }

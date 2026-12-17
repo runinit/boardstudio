@@ -60,7 +60,7 @@ impl Sender {
         self.submit(field, MechanicalSettingsEdit::Change(patch));
     }
 
-    pub(crate) fn commit_with<T: Clone + 'static, V: 'static>(
+    pub(crate) fn commit_mapped<T: Clone + 'static, V: 'static>(
         self,
         base: &T,
         mut apply: impl FnMut(&mut T, V) + 'static,
@@ -79,7 +79,7 @@ impl Sender {
         architecture: &EnclosureArchitecture,
         apply: impl FnMut(&mut EnclosureArchitecture, V) + 'static,
     ) -> impl FnMut(V) + 'static {
-        self.commit_with(
+        self.commit_mapped(
             architecture,
             apply,
             MechanicalSettingsPatch::SetArchitecture,
