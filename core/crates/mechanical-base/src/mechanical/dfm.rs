@@ -37,6 +37,9 @@ fn process<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> Option<Pro
         .and_then(|p| p.profile)
         .filter(|p| p.method() == *method)
         .or_else(|| ManufacturingProcessProfile::from_material(method, material))?;
+    // `profile: Option<ManufacturingProcessProfile>` is the sole strictness
+    // selector after retiring `LEGACY_DFM_VERSION`; `constraints_version`
+    // validates the ruleset schema version without promoting advisory records.
     let selected_profile = record.is_some_and(|p| p.profile.is_some());
     Some(Process {
         method,
@@ -1064,7 +1067,9 @@ pub fn sharp_corner(points: &[Vec2]) -> bool {
 }
 
 pub fn bottom_process(config: &MechanicalConfiguration) -> Option<ManufacturingProcessProfile> {
-    body_process_record(config, "bottom").and_then(|process| process.profile)
+    process(config, "bottom")
+        .filter(|entry| entry.selected_profile)
+        .map(|entry| entry.profile)
 }
 
 pub fn minimum_wall(config: &MechanicalConfiguration) -> f64 {

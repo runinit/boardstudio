@@ -155,9 +155,6 @@ pub fn normalize_process_profile(process: &mut MechanicalPartProcess) {
         process.profile =
             ManufacturingProcessProfile::from_material(&process.method, &process.material);
     }
-    if process.constraints_version.trim().is_empty() {
-        process.constraints_version = rules::JLC_DFM_VERSION.into();
-    }
 }
 
 pub fn normalized_processes(config: &MechanicalConfiguration) -> Vec<MechanicalPartProcess> {
@@ -179,7 +176,15 @@ pub fn normalized_processes(config: &MechanicalConfiguration) -> Vec<MechanicalP
             ));
         }
     }
-    for process in &mut processes {
+    normalize_authored_processes(config, &mut processes);
+    processes
+}
+
+pub fn normalize_authored_processes(
+    config: &MechanicalConfiguration,
+    processes: &mut [MechanicalPartProcess],
+) {
+    for process in processes {
         if process.part_id.ends_with("foam") {
             process.method = PlateMethod::CutSheet;
         } else if process.part_id == "plate" {
@@ -202,7 +207,6 @@ pub fn normalized_processes(config: &MechanicalConfiguration) -> Vec<MechanicalP
             process.thickness = Some(1.0);
         }
     }
-    processes
 }
 
 pub fn transform_part_points(part: &Part, points: &[Vec2]) -> Vec<Vec2> {

@@ -1256,7 +1256,7 @@ mod tests {
                     method: PlateMethod::Printed,
                     material: "PLA".into(),
                     thickness: Some(3.),
-                    constraints_version: String::new(),
+                    constraints_version: crate::mechanical::dfm::JLC_VERSION.into(),
                     profile: Some(ManufacturingProcessProfile::Jlc3dpFdm),
                 }]);
             }

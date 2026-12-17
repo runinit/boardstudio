@@ -152,6 +152,12 @@ try {
   Object.defineProperty(hiddenExport, 'export', { value: true });
   check('non-enumerable keycap export flag is refused explicitly',
     /Invalid CAD input:.*unknown field `export`/.test(rejection(() => build_keycaps(hiddenExport)) ?? ''));
+  const inheritedExport = Object.assign(Object.create({ export: true }), { revision: 6, specs: [spec] });
+  check('inherited keycap export flag is refused explicitly',
+    /Invalid CAD input:.*unknown field `export`/.test(rejection(() => build_keycaps(inheritedExport)) ?? ''));
+  const customProto = Object.assign(Object.create({ extra: 1 }), { revision: 6, specs: [spec] });
+  check('non-plain prototype keycap input is refused explicitly',
+    /Invalid CAD input: expected a plain object/.test(rejection(() => build_keycaps(customProto)) ?? ''));
 
   const identityMatrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
   const shiftedMatrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,5,1];

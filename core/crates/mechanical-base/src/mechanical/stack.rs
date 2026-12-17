@@ -2,8 +2,8 @@
 
 use super::foam::subtract_foam_exclusions;
 use super::profiles::{
-    inferred_switch_family, is_switch_position, normalized_processes, supports_both_choc_versions,
-    switch_mounting_datum,
+    inferred_switch_family, is_switch_position, normalize_authored_processes,
+    supports_both_choc_versions, switch_mounting_datum,
 };
 use super::types::builtin_profile;
 use crate::model::*;
@@ -66,7 +66,10 @@ pub fn resolve_profiles(
         authored_family(part, definition).or_else(|| inferred_switch_family(part, definition))
     };
     effective_config.pcb_thickness = board.thickness;
-    effective_config.part_processes = Some(normalized_processes(&effective_config));
+    if let Some(mut processes) = effective_config.part_processes.take() {
+        normalize_authored_processes(&effective_config, &mut processes);
+        effective_config.part_processes = Some(processes);
+    }
     for (part, definition) in &switch_parts {
         let Some(family) = family_for(part, definition) else {
             continue;

@@ -324,3 +324,32 @@ fn mount_suggestions_do_not_drill_through_copper_pads() {
         0
     );
 }
+
+#[test]
+fn resolve_mechanical_rejects_blank_and_retired_constraints_versions() {
+    for bad_version in ["", "   ", "2026-09-24"] {
+        let mut doc = document();
+        let mut cfg = configuration();
+        cfg["partProcesses"] = json!([{
+            "partId": "plate",
+            "method": "printed",
+            "material": "PLA",
+            "thickness": 1.5,
+            "constraintsVersion": bad_version
+        }]);
+        doc["mechanical"] = cfg;
+        let result = resolve_case(&mut CoreEngine::new(), "bad-version", &doc, contours());
+        let assembly = &result["assembly"];
+        assert_eq!(
+            assembly["generationBlocked"], true,
+            "version {bad_version:?} must block export: {assembly}"
+        );
+        assert!(
+            assembly["diagnostics"].as_array().unwrap().iter().any(|f| {
+                f["id"] == "mechanical:process:version:plate" && f["severity"] == "error"
+            }),
+            "version {bad_version:?} must emit mechanical:process:version:plate error: {}",
+            assembly["diagnostics"]
+        );
+    }
+}

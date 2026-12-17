@@ -1,4 +1,4 @@
-use super::protocol::{collision_mesh_buffers, decode_result};
+use super::protocol::{collision_mesh_buffers, decode_result_for};
 use super::types::{
     CadWorkerError, KeycapsInput, MAX_KEYCAPS_PER_REQUEST, MAX_STEP_BYTES, READY_TIMEOUT_MS,
     REQUEST_TIMEOUT_MS, WireReply, WireRequest, js_error, js_message_or,
@@ -595,7 +595,8 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
                 .map(|pending| pending.sender);
             if let Some(sender) = sender {
                 let result = if wire.outcome == CadReplyOutcome::Completed {
-                    decode_result(
+                    decode_result_for(
+                        wire.header.operation,
                         Reflect::get(&data, &"result".into()).unwrap_or(JsValue::UNDEFINED),
                     )
                     .map(Some)

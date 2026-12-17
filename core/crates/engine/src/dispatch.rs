@@ -74,6 +74,25 @@ fn normalize_definition_cached(definition: &PartDefinition) -> Result<PartDefini
     Ok(normalized)
 }
 
+fn validate_part_sockets(parts: &[Part]) -> Result<(), String> {
+    for part in parts {
+        if let Some(raw_socket) = part
+            .properties
+            .as_ref()
+            .and_then(|props| props.get("socket"))
+        {
+            let socket: crate::model::SocketKind = serde_json::from_value(raw_socket.clone())
+                .map_err(|error| {
+                    format!("Part {}: invalid socket specification ({error})", part.id)
+                })?;
+            socket
+                .validate()
+                .map_err(|reason| format!("Part {}: {reason}", part.id))?;
+        }
+    }
+    Ok(())
+}
+
 impl CoreEngine {
     /// Validate a typed Open candidate before retiring editor work, without changing Core.
     pub fn validate_open(document: &ProjectDoc) -> Result<(), String> {
@@ -117,6 +136,7 @@ impl CoreEngine {
                 socket.validate()?;
             }
         }
+        validate_part_sockets(&geometry.parts)?;
         let instances = geometry
             .hardware
             .iter()
@@ -495,6 +515,7 @@ impl CoreEngine {
         let projected = Self::checked_projection(&next)?;
         self.include_targets(&mut changed, projected.as_ref());
         let resolved = projected.as_ref().map_or(&next, ResolvedDoc::geometry);
+        validate_part_sockets(&resolved.parts)?;
         let move_preview = move_preview
             .filter(|_| self.document.mirrored_pairs.is_empty() && move_scene_can_publish(&next));
         let mirrored = !next.mirrored_pairs.is_empty() || !self.document.mirrored_pairs.is_empty();

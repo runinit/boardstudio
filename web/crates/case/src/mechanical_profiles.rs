@@ -15,8 +15,8 @@ use dioxus::prelude::*;
 use std::rc::Rc;
 
 fn constraint_version(version: &str) -> &str {
-    if version.is_empty() {
-        JLC_CONSTRAINT_VERSION
+    if version.trim().is_empty() {
+        "(missing)"
     } else {
         version
     }
@@ -86,7 +86,7 @@ pub(crate) fn ManufacturingSection(
                                 on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::Process(ProcessChange::SetThickness { part_id: id.clone(), thickness })) } }
                         }
                         p { class: "text-muted-foreground text-sm", "Constraint set " code { "{constraint_version(&process.constraints_version)}" } }
-                        if !matches!(process.constraints_version.as_str(), "" | JLC_CONSTRAINT_VERSION) {
+                        if process.constraints_version != JLC_CONSTRAINT_VERSION {
                             Alert { variant: AlertVariant::Destructive, "Unsupported constraint set. Diagnostics will block export." }
                         }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove process override for {target.name}",

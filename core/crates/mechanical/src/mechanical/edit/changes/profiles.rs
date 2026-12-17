@@ -76,15 +76,20 @@ pub(super) fn try_apply(
                 definition_id,
                 ProfileTargetKind::Stabilizer,
             )?;
+            let plate_to_pcb =
+                crate::mechanical::profiles::mounting_datum(MechanicalSwitchFamily::Mx)
+                    - configuration.plate_thickness;
             let mut profile = crate::mechanical::types::builtin_profile(
                 definition_id.clone(),
                 source.clone(),
-                configuration.plate_to_pcb,
+                plate_to_pcb,
             )?;
-            if profile.definition_id != *definition_id || profile.switch_family.is_some() {
+            if profile.definition_id != *definition_id
+                || profile.switch_family != Some(MechanicalSwitchFamily::Mx)
+            {
                 return Err("Core returned a different stabilizer profile.".into());
             }
-            profile.plate_to_pcb = configuration.plate_to_pcb;
+            profile.plate_to_pcb = plate_to_pcb;
             configuration.profiles.push(profile);
             changed.push(definition_id.clone());
         }

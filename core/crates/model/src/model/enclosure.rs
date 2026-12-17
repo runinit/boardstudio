@@ -1372,10 +1372,22 @@ mod tests {
             .is_err(),
             "ClosureMount omitting closureKind must fail"
         );
-        assert!(
-            serde_json::from_value::<ExteriorProfileSpec>(json!({})).is_err(),
-            "ExteriorProfileSpec omitting typingAngleDeg/topChamferMm/bottomChamferMm must fail"
-        );
+        let canonical_profile = json!({
+            "typingAngleDeg": 0.0,
+            "topChamferMm": 0.0,
+            "bottomChamferMm": 0.0
+        });
+        for missing in ["typingAngleDeg", "topChamferMm", "bottomChamferMm"] {
+            let mut candidate = canonical_profile.clone();
+            candidate.as_object_mut().unwrap().remove(missing);
+            let err = serde_json::from_value::<ExteriorProfileSpec>(candidate)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(missing),
+                "expected missing field `{missing}`, got: {err}"
+            );
+        }
 
         let canonical = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,

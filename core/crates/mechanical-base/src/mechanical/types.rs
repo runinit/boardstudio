@@ -275,7 +275,7 @@ pub fn builtin_profile(
             Some(include_str!(
                 "../../../../tests/fixtures/mechanical/STAB_MX_2u.kicad_mod"
             )),
-            None,
+            Some(MechanicalSwitchFamily::Mx),
             None,
         ),
         MechanicalBuiltinProfile::MxStab625u => (
@@ -283,7 +283,7 @@ pub fn builtin_profile(
             Some(include_str!(
                 "../../../../tests/fixtures/mechanical/STAB_MX_6.25u.kicad_mod"
             )),
-            None,
+            Some(MechanicalSwitchFamily::Mx),
             None,
         ),
     };
@@ -330,13 +330,10 @@ pub fn builtin_profile(
     if cutouts.is_empty() {
         return Err("Bundled profile has no mapped plate contours".into());
     }
-    let supported_thickness = if let Some((_, _, range)) = square_cutout {
-        Some(range)
-    } else if family == Some(MechanicalSwitchFamily::Mx) {
-        Some(Vec2 { x: 1.4, y: 1.6 })
-    } else {
-        None
-    };
+    // Only plate-clip switch cutouts declare a qualified plate thickness range;
+    // PCB-mount stabilizer builtins inherit the MX mounting datum without a
+    // plate-clip thickness constraint.
+    let supported_thickness = square_cutout.map(|(_, _, range)| range);
     let manufacturer_source = match family {
         Some(MechanicalSwitchFamily::Mx) => {
             "Cherry MX datasheet: https://datasheet.octopart.com/MX1A-11NW-Cherry-datasheet-34676.pdf; 5.0 mm nominal mounting datum; 1.5 mm nominal plate"

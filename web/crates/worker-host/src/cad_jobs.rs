@@ -1055,6 +1055,16 @@ mod tests {
 
         assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
 
+        let mut with_legacy_mesh = reply.clone();
+        with_legacy_mesh.result.as_mut().unwrap().mesh = Some(crate::cad_jobs::CadMesh {
+            positions: vec![0.0, 0.0, 0.0],
+            normals: vec![0.0, 0.0, 1.0],
+        });
+        assert!(matches!(
+            validate_reply(&request, with_legacy_mesh, &identity),
+            Err(CadJobError::Failed(_))
+        ));
+
         let mut missing_bodies = reply.clone();
         missing_bodies.result.as_mut().unwrap().bodies.clear();
         assert!(matches!(

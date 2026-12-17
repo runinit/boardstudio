@@ -80,6 +80,23 @@ pub(super) fn collision_mesh_buffers(
 }
 
 pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
+    decode_result_inner(value)
+}
+
+pub fn decode_result_for(
+    operation: crate::cad_jobs::CadOperation,
+    value: JsValue,
+) -> Result<CadResult, String> {
+    if operation == crate::cad_jobs::CadOperation::Exact
+        && Reflect::has(&value, &"mesh".into()).map_err(js_message)?
+        && !js_get(&value, "mesh")?.is_undefined()
+    {
+        return Err("exact CAD result must not include retired aggregate mesh".into());
+    }
+    decode_result_inner(value)
+}
+
+fn decode_result_inner(value: JsValue) -> Result<CadResult, String> {
     if Reflect::has(&value, &"queryQualification".into()).map_err(js_message)? {
         exact_fields(&value, &["revision", "collision", "queryQualification"])?;
     }

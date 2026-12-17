@@ -2,6 +2,7 @@ use super::components::is_false;
 use super::*;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectDoc {
     #[serde(
         rename = "mirroredPairs",
@@ -687,7 +688,10 @@ pub fn convert_offset_available(matrix: &Matrix, column: u32) -> Result<(), Stri
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(tag = "kind", rename_all = "kebab-case"))]
+#[cfg_attr(
+    feature = "wire-json",
+    serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)
+)]
 pub enum EditOperation {
     SetModuleDefinition {
         definition: ModuleDefinition,

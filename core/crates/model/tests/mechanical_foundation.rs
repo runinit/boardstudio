@@ -417,27 +417,7 @@ fn mechanical_part_profile_and_live_keepout_purpose_round_trip() {
         );
     }
 
-    assert!(
-        serde_json::from_value::<LiveKeepout>(json!({
-            "owner": "u1",
-            "kind": "component",
-            "points": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
-            "bounds": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
-            "zRange": [-3.0, -1.6]
-        }))
-        .is_err(),
-        "shorthand keepout omitting purpose and courtyardOnly must fail"
-    );
-    assert!(
-        serde_json::from_value::<boardstudio_model::model::MechanicalPartProcess>(json!({
-            "partId": "plate",
-            "method": "printed",
-            "material": "PLA"
-        }))
-        .is_err(),
-        "part process omitting constraintsVersion must fail"
-    );
-    let mut keepout: LiveKeepout = serde_json::from_value(json!({
+    let canonical_keepout = json!({
         "owner": "u1",
         "kind": "component",
         "purpose": {"kind": "protected"},
@@ -445,8 +425,39 @@ fn mechanical_part_profile_and_live_keepout_purpose_round_trip() {
         "bounds": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
         "zRange": [-3.0, -1.6],
         "courtyardOnly": false
-    }))
-    .expect("canonical keepout loads");
+    });
+    for missing in ["purpose", "courtyardOnly"] {
+        let mut candidate = canonical_keepout.clone();
+        candidate.as_object_mut().unwrap().remove(missing);
+        let err = serde_json::from_value::<LiveKeepout>(candidate)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(missing),
+            "expected missing field `{missing}` for LiveKeepout, got: {err}"
+        );
+    }
+
+    let canonical_process = json!({
+        "partId": "plate",
+        "method": "printed",
+        "material": "PLA",
+        "constraintsVersion": "2026-11-jlc-v1"
+    });
+    for missing in ["method", "material", "constraintsVersion"] {
+        let mut candidate = canonical_process.clone();
+        candidate.as_object_mut().unwrap().remove(missing);
+        let err =
+            serde_json::from_value::<boardstudio_model::model::MechanicalPartProcess>(candidate)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            err.contains(missing),
+            "expected missing field `{missing}` for MechanicalPartProcess, got: {err}"
+        );
+    }
+    let mut keepout: LiveKeepout =
+        serde_json::from_value(canonical_keepout).expect("canonical keepout loads");
     assert_eq!(keepout.kind, LiveKeepoutKind::Component);
     assert_eq!(keepout.purpose, ObstaclePurpose::Protected);
     keepout.purpose = ObstaclePurpose::Stackable;

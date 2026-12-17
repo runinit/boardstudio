@@ -70,7 +70,10 @@ fn stabilizer_profile_and_kind_apply() {
     );
     assert_eq!(stored(&doc).profiles.len(), 1);
     assert_eq!(stored(&doc).profiles[0].definition_id, "stab-mx-2u");
-    assert!(stored(&doc).profiles[0].switch_family.is_none());
+    assert_eq!(
+        stored(&doc).profiles[0].switch_family,
+        Some(MechanicalSwitchFamily::Mx)
+    );
 
     let changed = apply_change(
         &mut doc,
@@ -115,6 +118,88 @@ fn a_placed_custom_stabilizer_definition_accepts_a_profile() {
         vec!["board", "stab-mx-2u"]
     );
     assert_eq!(stored(&doc).profiles.len(), 1);
+}
+
+#[test]
+fn assigned_builtin_stabilizer_tracks_mx_datum_even_with_stale_plate_gap() {
+    let mut doc = ProjectDoc::empty("stab-datum", "Stabilizer datum");
+    doc.boards
+        .push(board("board", vec!["sw1".into(), "stab1".into()]));
+    add_defined_part(
+        &mut doc,
+        "sw1",
+        "switch-mx",
+        PartKind::Switch,
+        Some(mx_generator()),
+        None,
+    );
+    add_defined_part(
+        &mut doc,
+        "stab1",
+        "stab-mx-2u",
+        PartKind::Custom,
+        None,
+        None,
+    );
+    doc.outline
+        .push(boardstudio_core::model::OutlineFeature::Rect {
+            id: "board-outline".into(),
+            center: Vec2 { x: 0.0, y: 0.0 },
+            size: Vec2 { x: 80.0, y: 60.0 },
+            radius: 0.0,
+            rotation: None,
+            anchor_part_id: None,
+            operation: boardstudio_core::model::Operation::Add,
+        });
+    doc.boards[0].outline_ids.push("board-outline".into());
+    let mut cfg = fixture::mechanical("board");
+    cfg.opening_allowance = None;
+    cfg.closure_mounts = Some(vec![]);
+    cfg.plate_thickness = 1.5;
+    cfg.plate_to_pcb = 5.0;
+    doc.mechanical = Some(cfg);
+
+    apply_change(
+        &mut doc,
+        MechanicalChange::Profile(ProfileChange::AssignStabilizer {
+            definition_id: "stab-mx-2u".into(),
+            source: MechanicalBuiltinProfile::MxStab2u,
+        }),
+    )
+    .unwrap();
+    let stored_profile = stored(&doc)
+        .profiles
+        .iter()
+        .find(|profile| profile.definition_id == "stab-mx-2u")
+        .expect("stored stab-mx-2u profile");
+    assert_eq!(
+        stored_profile.switch_family,
+        Some(MechanicalSwitchFamily::Mx)
+    );
+    assert!((stored_profile.plate_to_pcb - 3.5).abs() < 1e-9);
+    let contour = boardstudio_core::model::Contour {
+        hole: false,
+        points: vec![
+            Vec2 { x: -40.0, y: -30.0 },
+            Vec2 { x: 40.0, y: -30.0 },
+            Vec2 { x: 40.0, y: 30.0 },
+            Vec2 { x: -40.0, y: 30.0 },
+        ],
+    };
+    let resolved = boardstudio_core_mechanical::mechanical::resolve(&doc, &[contour]);
+    assert!(
+        !resolved.generation_blocked,
+        "resolved assembly must not fail stabilizer engagement: {:?}",
+        resolved.diagnostics
+    );
+    assert!(
+        !resolved
+            .diagnostics
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:engagement:")),
+        "unexpected engagement diagnostic: {:?}",
+        resolved.diagnostics
+    );
 }
 
 /// Ported from

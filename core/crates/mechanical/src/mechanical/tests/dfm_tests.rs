@@ -1228,3 +1228,89 @@ fn exposed_weight_on_sheet_bottom_retains_receiver_drills() {
         bottom.body.ops
     );
 }
+
+#[test]
+fn explicit_profile_controls_strict_dfm_and_cnc_cavity_radius() {
+    use crate::mechanical::resolve;
+    use crate::model::RingSegment;
+
+    let mut doc = ProjectDoc::empty("dfm-version", "DFM version");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut cfg = config();
+    cfg.method = PlateMethod::Cnc;
+    cfg.wall_thickness = 0.5;
+    cfg.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::Recessed,
+        rim_height_mm: None,
+    };
+    let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
+    let has_cavity_arcs = |assembly: &MechanicalAssembly| {
+        assembly
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "bottom")
+            .expect("bottom body")
+            .body
+            .ops
+            .iter()
+            .any(|op| match op {
+                BodyOp::SubtractPrism { ring, .. } => ring
+                    .segments
+                    .iter()
+                    .any(|seg| matches!(seg, RingSegment::Arc { .. })),
+                _ => false,
+            })
+    };
+
+    // An explicit JLC-versioned Aluminium CNC record with `profile: None` stays
+    // advisory and leaves CNC cavity corners unfilleted.
+    let mut bottom = MechanicalPartProcess {
+        part_id: "bottom".into(),
+        method: PlateMethod::Cnc,
+        material: "Aluminium".into(),
+        thickness: Some(cfg.bottom_thickness),
+        profile: None,
+        constraints_version: JLC_VERSION.into(),
+    };
+    cfg.part_processes = Some(vec![bottom.clone()]);
+    doc.mechanical = Some(cfg.clone());
+    let advisory = resolve(&doc, &contours);
+    assert!(!advisory.generation_blocked, "{:?}", advisory.diagnostics);
+    assert!(
+        advisory
+            .diagnostics
+            .iter()
+            .any(|f| f.id == "mechanical:dfm:wall:bottom" && f.severity == Severity::Warning),
+        "expected advisory wall warning: {:?}",
+        advisory.diagnostics
+    );
+    assert!(
+        !has_cavity_arcs(&advisory),
+        "advisory tray must not round CNC cavity corners"
+    );
+
+    // Setting an explicit manufacturing profile on the same record activates
+    // strict DFM and CNC cavity corner radius fillets.
+    bottom.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+    cfg.part_processes = Some(vec![bottom]);
+    doc.mechanical = Some(cfg);
+    let strict = resolve(&doc, &contours);
+    assert!(
+        strict.generation_blocked,
+        "explicit JLC profile must block on thin wall: {:?}",
+        strict.diagnostics
+    );
+    assert!(
+        strict
+            .diagnostics
+            .iter()
+            .any(|f| f.id == "mechanical:dfm:wall:bottom" && f.severity == Severity::Error),
+        "expected strict Error wall finding: {:?}",
+        strict.diagnostics
+    );
+    assert!(
+        has_cavity_arcs(&strict),
+        "explicit JLC CNC profile must apply cavity corner fillet arcs"
+    );
+}

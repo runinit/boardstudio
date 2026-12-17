@@ -896,3 +896,69 @@ fn cells_beyond_the_matrix_dimensions_are_refused_by_set_matrix() {
     assert_refused(&reply, "Matrix cells exceed dimensions");
     assert_eq!(wire_snapshot_doc(&mut engine), accepted);
 }
+
+#[test]
+fn retired_fields_and_socket_tags_are_refused_at_typed_boundaries() {
+    let mut engine = CoreEngine::new();
+    let valid = baseline();
+    assert_eq!(open(&mut engine, "valid", &valid)["kind"], "scene");
+    let accepted = wire_snapshot_doc(&mut engine);
+
+    let mut with_scripts = valid.clone();
+    with_scripts["scripts"] = json!([]);
+    assert_refused(&open(&mut engine, "with-scripts", &with_scripts), "scripts");
+    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+
+    let reply = edit(
+        &mut engine,
+        0,
+        json!({
+            "kind": "set-half-exception",
+            "pairId": "pair",
+            "mirrorId": "part",
+            "itemKind": "part",
+            "state": "local"
+        }),
+    );
+    assert_refused(&reply, "itemKind");
+    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+
+    for retired_socket in [json!("mill-max-low"), json!("pin-header")] {
+        let mut with_socket_open = valid.clone();
+        with_socket_open["parts"][0]["properties"] = json!({"socket": retired_socket});
+        assert_refused(
+            &open(&mut engine, "open-retired-socket", &with_socket_open),
+            "invalid socket",
+        );
+        assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+
+        let reply = edit(
+            &mut engine,
+            0,
+            json!({
+                "kind": "add-part",
+                "part": {
+                    "id": "part-retired-socket",
+                    "definitionId": "def",
+                    "reference": "SW99",
+                    "pose": {"at": {"x": 100.0, "y": 100.0}, "rotation": 0.0},
+                    "side": "front",
+                    "properties": {"socket": retired_socket}
+                },
+                "boardId": "board"
+            }),
+        );
+        assert_refused(&reply, "invalid socket");
+        assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+
+        assert_refused(
+            &edit(
+                &mut engine,
+                0,
+                json!({"kind": "replace-document", "document": with_socket_open}),
+            ),
+            "invalid socket",
+        );
+        assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    }
+}

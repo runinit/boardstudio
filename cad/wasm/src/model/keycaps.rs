@@ -112,9 +112,16 @@ pub fn build_keycaps(input: JsValue) -> Result<JsValue, JsValue> {
     if input.is_null() || !input.is_object() || js_sys::Array::is_array(&input) {
         return Err(js_error("Invalid CAD input: expected an object"));
     }
-    // Include non-enumerable own properties so a hidden `export` flag cannot
-    // slip past the unknown-field check.
+    if js_sys::Reflect::has(&input, &"export".into()).unwrap_or(false) {
+        return Err(js_error("Invalid CAD input: unknown field `export`"));
+    }
     let object: &js_sys::Object = input.unchecked_ref();
+    let proto = js_sys::Object::get_prototype_of(object);
+    let plain_proto = js_sys::Object::get_prototype_of(&js_sys::Object::new());
+    if !proto.is_null() && proto != plain_proto {
+        return Err(js_error("Invalid CAD input: expected a plain object"));
+    }
+    // Include non-enumerable own properties so hidden flags cannot slip past.
     if let Some(unknown) = js_sys::Object::get_own_property_names(object)
         .iter()
         .filter_map(|key| key.as_string())

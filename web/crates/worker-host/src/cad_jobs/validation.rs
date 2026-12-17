@@ -77,6 +77,11 @@ fn validate_preview(request: &CadRequest, result: &CadResult) -> Result<(), CadJ
 
 fn validate_exact(request: &CadRequest, result: &CadResult) -> Result<(), CadJobError> {
     let invalid_geometry = "exact assembly bodies or supplied bounds are invalid";
+    if result.mesh.is_some() {
+        return Err(invalid_result(
+            "exact assembly must not include retired aggregate mesh",
+        ));
+    }
     if !valid_step_bytes(&result.step) {
         return Err(invalid_result("exact assembly omitted valid STEP data"));
     }
