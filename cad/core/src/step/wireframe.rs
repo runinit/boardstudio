@@ -1,11 +1,12 @@
 //! Finite source LINE presentation, kept separate from surface triangles.
 use super::assembly;
 use super::records::{
-    Matrix4, SourceRecords, named_record, parameters as record_parameters, reference, simple_record,
+    Matrix4, SourceRecords, named_record, named_vec3, parameters as record_parameters, reference,
+    simple_record,
 };
 use super::units;
 use super::units::precision::StepPrecision;
-use crate::layered::brep::{Point3, Vector3};
+use crate::layered::brep::Point3;
 use cgmath::{InnerSpace, Transform};
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::Parameter;
@@ -199,10 +200,6 @@ impl Wireframe {
         Ok(())
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.occurrences.is_empty()
-    }
-
     pub(super) fn retained_ids(&self) -> &HashSet<u64> {
         &self.retained_ids
     }
@@ -224,33 +221,13 @@ impl Wireframe {
     }
 }
 
-fn read_vec3(records: &SourceRecords<'_>, id: u64, kind: &str) -> Result<Vector3, String> {
-    let values = record_parameters(named_record(records, id, kind)?, 2)?;
-    let Parameter::List(values) = &values[1] else {
-        return Err(format!("{kind} #{id} lacks values"));
-    };
-    let [x, y, z] = values.as_slice() else {
-        return Err("invalid finite three-dimensional source LINE frame".into());
-    };
-    let value = |p: &Parameter| match p {
-        Parameter::Real(v) => Ok(*v),
-        Parameter::Integer(v) => Ok(*v as f64),
-        _ => Err("invalid finite three-dimensional source LINE frame".to_string()),
-    };
-    let v = Vector3::new(value(x)?, value(y)?, value(z)?);
-    if ![v.x, v.y, v.z].iter().all(|c| c.is_finite()) {
-        return Err("invalid finite three-dimensional source LINE frame".into());
-    }
-    Ok(v)
-}
-
 /// ISO 10303-42 `geometric_curve_set` allows `point | curve` (`geometric_set_select`).
 /// Validate `CARTESIAN_POINT` construction points (as emitted by FreeCAD/OCCT) and retain
 /// them in bounds; extract finite `TRIMMED_CURVE` lines as wireframe occurrences.
 fn curve_set_member(records: &SourceRecords<'_>, id: u64) -> Result<CurveSetMember, String> {
     let record = simple_record(records, id)?;
     if record.name == "CARTESIAN_POINT" {
-        let v = read_vec3(records, id, "CARTESIAN_POINT")?;
+        let v = named_vec3(records, id, "CARTESIAN_POINT")?;
         return Ok(CurveSetMember::Point(Point3::new(v.x, v.y, v.z)));
     }
     source_line(records, id).map(CurveSetMember::Line)
@@ -265,10 +242,10 @@ fn source_line(records: &SourceRecords<'_>, id: u64) -> Result<SourceLine, Strin
     }
     let basis_id = reference(&parameters[1])?;
     let line = record_parameters(named_record(records, basis_id, "LINE")?, 3)?;
-    let origin = read_vec3(records, reference(&line[1])?, "CARTESIAN_POINT")?;
+    let origin = named_vec3(records, reference(&line[1])?, "CARTESIAN_POINT")?;
     let vector_record =
         record_parameters(named_record(records, reference(&line[2])?, "VECTOR")?, 3)?;
-    let direction = read_vec3(records, reference(&vector_record[1])?, "DIRECTION")?;
+    let direction = named_vec3(records, reference(&vector_record[1])?, "DIRECTION")?;
     let magnitude = match &vector_record[2] {
         Parameter::Real(v) => *v,
         Parameter::Integer(v) => *v as f64,
@@ -358,7 +335,7 @@ fn trim_parameter(records: &SourceRecords<'_>, parameter: &Parameter) -> Result<
                 param_value = Some(value);
             }
             Parameter::Ref(_) if !saw_point => {
-                read_vec3(records, reference(selector)?, "CARTESIAN_POINT")?;
+                named_vec3(records, reference(selector)?, "CARTESIAN_POINT")?;
                 saw_point = true;
             }
             _ => return Err("source curve trim is not PARAMETER_VALUE".into()),

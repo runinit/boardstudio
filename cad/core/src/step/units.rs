@@ -1,11 +1,9 @@
 mod decode;
 pub(super) mod precision;
-use super::records::{Matrix4, SourceRecords};
+use super::records::{Matrix4, SourceRecords, entity_ref, list_params};
 use cgmath::SquareMatrix;
 pub(in crate::step) use decode::decode_step_bytes;
-use decode::{
-    UnitKind, entity_ref, is_shape_representation_kind, list_params, unit_factor_mm, unit_kind,
-};
+use decode::{UnitKind, is_shape_representation_kind, unit_factor_mm, unit_kind};
 
 use std::collections::{HashMap, HashSet};
 

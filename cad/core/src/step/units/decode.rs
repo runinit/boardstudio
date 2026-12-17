@@ -1,6 +1,6 @@
-use crate::step::records::SourceRecords;
+use crate::step::records::{SourceRecords, entity_ref, list_params};
 use std::collections::HashSet;
-use step_p21::ast::{Name, Parameter, Record};
+use step_p21::ast::{Parameter, Record};
 
 pub(super) type Records<'a> = SourceRecords<'a>;
 
@@ -24,27 +24,6 @@ pub(super) fn is_shape_representation_kind(name: &str) -> bool {
             | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
             | "BREP_WITH_VOIDS_SHAPE_REPRESENTATION"
     )
-}
-
-pub(super) fn list_params(record: &Record, count: usize) -> Result<&[Parameter], String> {
-    let Parameter::List(params) = &record.parameter else {
-        return Err(format!("{} record is not a parameter list", record.name));
-    };
-    if params.len() < count {
-        return Err(format!(
-            "{} record has {} parameters, expected {count}",
-            record.name,
-            params.len()
-        ));
-    }
-    Ok(params)
-}
-
-pub(super) fn entity_ref(parameter: &Parameter) -> Option<u64> {
-    match parameter {
-        Parameter::Ref(Name::Entity(id)) => Some(*id),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

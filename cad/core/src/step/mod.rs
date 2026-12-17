@@ -13,18 +13,10 @@ pub use types::{
 pub use units::precision::{StepPrecision, StepUncertainty};
 pub use wireframe::{StepLineOccurrence, StepLinePresentation};
 
-use crate::mesh::MeshBuffers;
 use step_p21::parser;
 use types::TOLERANCE_MM;
 
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
-
-pub fn mesh_imported_step(model: &ImportedStep) -> Result<MeshBuffers, String> {
-    if !model.wireframe.is_empty() {
-        return Err("STEP source curves require line-capable presentation".into());
-    }
-    Ok(model.mesh.clone())
-}
 
 pub fn import_step(bytes: Vec<u8>) -> Result<ImportedStep, String> {
     import_step_with_options(bytes, StepImportOptions::default())

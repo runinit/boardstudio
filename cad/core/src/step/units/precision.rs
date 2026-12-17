@@ -1,7 +1,7 @@
 //! Authenticated length uncertainty attached to the owning representation context.
+use super::super::records::{entity_ref, list_params};
 use super::decode::{
-    Records, UnitKind, entity_ref, is_shape_representation_kind, length_measure, list_params,
-    unit_factor_mm, unit_kind,
+    Records, UnitKind, is_shape_representation_kind, length_measure, unit_factor_mm, unit_kind,
 };
 use std::collections::HashSet;
 use step_p21::ast::Parameter;

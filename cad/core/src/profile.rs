@@ -21,15 +21,6 @@ pub fn mesh_profile_with_retries(model: &ExactModel) -> Result<(MeshBuffers, u32
     mesh_with_options_and_retries(model, PREVIEW_MESH_OPTIONS)
 }
 
-/// Tessellates profile solids at the requested manufacturing tolerances.
-pub fn mesh_profile_for_export(
-    model: &ExactModel,
-    options: ExportMeshOptions,
-) -> Result<MeshBuffers, String> {
-    tessellation::validate_options(options)?;
-    mesh_with_options(model, options)
-}
-
 fn mesh_with_options(
     model: &ExactModel,
     options: ExportMeshOptions,
