@@ -269,22 +269,22 @@ def verify_listing(names: list[str], *, update: bool, baseline_path: Path) -> li
         print(f"run-wasm-tests: baseline recorded, {len(listed)} listed test(s) ({baseline_path.name})")
         return []
     if not baseline_path.is_file():
-        return [f"run-wasm-tests: {baseline_path.name} is missing; record it with "
+        return [f"{baseline_path.name} is missing; record it with "
                 "`python3 scripts/run-wasm-tests.py --all --depth 1 --update-baseline`"]
     try:
         baselined, removed = load_wasm_baseline(baseline_path)
     except RunnerError as error:
-        return [f"run-wasm-tests: {error}"]
+        return [str(error)]
     gone = sorted(set(baselined) - listed - set(removed))
     if gone:
-        lines = [f"run-wasm-tests: baselined test no longer listed: {name}" for name in gone]
-        lines.append("run-wasm-tests: restore them, allowlist each removal with a reason in "
+        lines = [f"baselined test no longer listed: {name}" for name in gone]
+        lines.append("restore them, allowlist each removal with a reason in "
                      f"{baseline_path.name}, or re-record with "
                      "`python3 scripts/run-wasm-tests.py --all --depth 1 --update-baseline`")
         return lines
     back = sorted(set(removed) & listed)
     if back:
-        return [f"run-wasm-tests: allowlisted removal listed again: {name} — drop its `removed` "
+        return [f"allowlisted removal listed again: {name} — drop its `removed` "
                 f"entry in {baseline_path.name}" for name in back]
     new = sorted(listed - set(baselined))
     print(f"run-wasm-tests: all {len(baselined)} baselined test(s) listed"
