@@ -723,6 +723,18 @@ pub fn solve_under_controller_fit(
         let mut fit = solve_battery_fit(ctx, Some(cell), &filtered);
         let check = check_under_controller_fit(cell, mount, corridor, ctx.config);
         fit.findings.extend(check.solver_findings);
+        if let Some((_, points, band)) =
+            super::battery_fit::recessed_pocket_for_fit(ctx.config, ctx.outer_contours, cell, &fit)
+            && let Some(volume_id) = pocket_hits_mount_hardware(&points, band, mount)
+        {
+            fit.findings.push(
+                BatteryBlockReason::PocketHardware {
+                    part_id: part_id.to_owned(),
+                    volume_id,
+                }
+                .into(),
+            );
+        }
         fit
     } else {
         let mut fit = solve_battery_fit(ctx, Some(cell), query);

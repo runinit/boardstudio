@@ -21,136 +21,107 @@ enum BatteryPocketCut {
     },
 }
 
-/// Shared check ensuring a CNC cutter-expanded pocket does not breach
-/// assembly contours or clip mounts/closures beyond `config.clearance`.
-fn check_cnc_pocket_access(
+/// Whether the recessed pocket is blocked. Runs the battery-fit pocket rules
+/// that live placement also applies (CNC cutter access, overlap skirt web,
+/// under-controller socket hardware) against the shell being cut and reports
+/// each blocker once under its finding id. A CNC pocket also stays uncut when
+/// the resolver already reported an access error for this battery.
+#[allow(clippy::too_many_arguments)]
+fn pocket_blocked(
     ctx: &CompileContext<'_>,
     body_id: &str,
+    battery: &MechanicalBattery,
     ring: &ExactRing,
     points: &[Vec2],
-    depth_mm: f64,
+    pocket_z_band: (f64, f64),
     shell_contours: &[Contour],
     diagnostics: &mut Vec<Finding>,
 ) -> bool {
-    if dfm::cavity_corner_radius(ctx.config, body_id, depth_mm).is_none() {
-        return false;
-    }
-    let prior_access_error = diagnostics.iter().any(|d| {
-        d.severity == Severity::Error
-            && (d.id == "mechanical:battery-cable-containment"
-                || d.id.starts_with("mechanical:battery-mount:"))
-    });
+    use battery_fit::BatteryBlockReason as Reason;
+    let depth = pocket_z_band.1 - pocket_z_band.0;
+    let prior_access_error = dfm::cavity_corner_radius(ctx.config, body_id, depth).is_some()
+        && diagnostics.iter().any(|d| {
+            d.severity == Severity::Error
+                && (d.id == "mechanical:battery-cable-containment"
+                    || d.id.starts_with("mechanical:battery-mount:"))
+        });
     let closures: Vec<_> = ctx
         .config
         .active_closure_mounts()
         .map(|m| m.mount.clone())
         .collect();
     let mut findings = Vec::new();
-    battery_fit::check_recessed_pocket_access(
+    battery_fit::recessed_pocket_blockers(
+        &battery_fit::PocketCheckInputs {
+            config: ctx.config,
+            body_id,
+            board_contours: ctx.contours,
+            base_board_contours: None,
+            shell_contours,
+            mounts: &ctx.config.mounts,
+            closure_mounts: &closures,
+            gasket_mode: ctx.config.architecture.is_gasket(),
+        },
         ring,
         points,
-        ctx.contours,
-        None,
-        shell_contours,
-        &ctx.config.mounts,
-        &closures,
-        ctx.config.architecture.is_gasket(),
+        depth,
         &mut findings,
     );
-    if findings.is_empty() {
-        return prior_access_error;
+    if let BatteryPlacement::UnderController { part_id } = &battery.placement
+        && let Some(mount) = ctx.battery_mount
+        && let Some(volume_id) =
+            boardstudio_core_mechanical_base::mechanical::battery_under_controller::pocket_hits_mount_hardware(
+                points,
+                pocket_z_band,
+                mount,
+            )
+    {
+        findings.push(
+            Reason::PocketHardware {
+                part_id: part_id.clone(),
+                volume_id,
+            }
+            .into(),
+        );
     }
-    let mut push_unique = |id: String, message: &str, targets: Vec<String>| {
+    let mut push_unique = |id: String, message: String, targets: Vec<String>| {
         if !diagnostics.iter().any(|d| d.id == id) {
             diagnostics.push(case_finding(id, Severity::Error, message, targets));
         }
     };
     for finding in &findings {
         match &finding.reason {
-            battery_fit::BatteryBlockReason::MountOverlap(mount_id) => {
-                push_unique(
-                    format!("mechanical:battery-mount:{mount_id}"),
-                    "Mount overlaps the battery access or recessed pocket envelope.",
-                    vec!["battery".into(), mount_id.clone()],
-                );
-            }
-            battery_fit::BatteryBlockReason::CableContainment
-            | battery_fit::BatteryBlockReason::PocketContainment => {
-                push_unique(
-                    "mechanical:battery-cable-containment".into(),
-                    "Recessed CNC battery pocket clearance envelope crosses the assembly outline.",
-                    vec!["battery".into()],
-                );
-            }
+            Reason::MountOverlap(mount_id) => push_unique(
+                format!("mechanical:battery-mount:{mount_id}"),
+                "Mount overlaps the battery access or recessed pocket envelope.".into(),
+                vec!["battery".into(), mount_id.clone()],
+            ),
+            Reason::CableContainment | Reason::PocketContainment => push_unique(
+                "mechanical:battery-cable-containment".into(),
+                "Recessed CNC battery pocket clearance envelope crosses the assembly outline."
+                    .into(),
+                vec!["battery".into()],
+            ),
+            Reason::PocketSkirtClearance { edge_clearance_mm } => push_unique(
+                "mechanical:battery-pocket-skirt-clearance".into(),
+                format!(
+                    "The recessed battery pocket breaks the {edge_clearance_mm:.2} mm overlap edge clearance to the shell wall; \
+                     narrow the cell or move it inward. The pocket was not cut."
+                ),
+                vec!["battery".into(), body_id.into()],
+            ),
+            Reason::PocketHardware { part_id, volume_id } => push_unique(
+                "mechanical:battery-under-controller-pocket".into(),
+                format!(
+                    "The recessed battery pocket would break into socket hardware '{volume_id}' under controller \
+                     {part_id:?}; route the cable exit through the corridor open ends. The pocket was not cut."
+                ),
+                vec!["battery".into(), part_id.clone(), body_id.into()],
+            ),
             _ => {}
         }
     }
     prior_access_error || !findings.is_empty()
-}
-
-/// Whether an overlapping skirt seat blocks a recessed pocket: the pocket
-/// ring must keep the overlap edge-clearance web from the shell outer
-/// contours so it never undercuts the skirt seat wall.
-fn overlap_skirt_blocks_pocket(
-    ctx: &CompileContext<'_>,
-    body_id: &str,
-    points: &[Vec2],
-    shell_contours: &[Contour],
-    diagnostics: &mut Vec<Finding>,
-) -> bool {
-    let Some(overlap) =
-        crate::mechanical::tilt::overlap_spec_for_architecture(&ctx.config.architecture)
-    else {
-        return false;
-    };
-    if crate::mechanical::tilt::pocket_clears_overlap_skirt(points, shell_contours, &overlap) {
-        return false;
-    }
-    diagnostics.push(case_finding(
-        "mechanical:battery-pocket-skirt-clearance",
-        Severity::Error,
-        format!(
-            "The recessed battery pocket breaks the {:.2} mm overlap edge clearance to the shell wall; \
-             narrow the cell or move it inward. The pocket was not cut.",
-            overlap.edge_clearance_mm.max(0.0),
-        ),
-        vec!["battery".into(), body_id.into()],
-    ));
-    true
-}
-
-/// Whether socket hardware blocks an under-controller recessed pocket: the
-/// pocket ring must not break into housings, carriers, pins, or tails across
-/// a shared Z band. Manual batteries and unready mounts never block here
-/// (resolution already reports their cause).
-fn under_controller_hardware_blocks_pocket(
-    ctx: &CompileContext<'_>,
-    battery: &MechanicalBattery,
-    points: &[Vec2],
-    pocket_z_band: (f64, f64),
-    body_id: &str,
-    diagnostics: &mut Vec<Finding>,
-) -> bool {
-    use boardstudio_core_mechanical_base::mechanical::battery_under_controller as under;
-    let BatteryPlacement::UnderController { part_id } = &battery.placement else {
-        return false;
-    };
-    let Some(mount) = ctx.battery_mount else {
-        return false;
-    };
-    let Some(volume_id) = under::pocket_hits_mount_hardware(points, pocket_z_band, mount) else {
-        return false;
-    };
-    diagnostics.push(case_finding(
-        "mechanical:battery-under-controller-pocket",
-        Severity::Error,
-        format!(
-            "The recessed battery pocket would break into socket hardware '{volume_id}' under controller \
-             {part_id:?}; route the cable exit through the corridor open ends. The pocket was not cut."
-        ),
-        vec!["battery".into(), part_id.clone(), body_id.into()],
-    ));
-    true
 }
 
 /// Check whether a recessed pocket overlaps any horizontal internal weight bay,
@@ -341,20 +312,14 @@ pub(super) fn apply_typing_wedge(
         } else {
             sloped.perpendicular_thickness(&points, ctx.datums.battery_z)
         };
-        let pocket_band = (ctx.datums.battery_z, floor_top);
-        let skirt_blocked = overlap_skirt_blocks_pocket(
+        let blocked = pocket_blocked(
             ctx,
             &body_id,
-            &points,
-            &bodies[index].contours,
-            diagnostics,
-        );
-        let hardware_blocked = under_controller_hardware_blocks_pocket(
-            ctx,
             battery,
+            &ring,
             &points,
-            pocket_band,
-            &body_id,
+            (ctx.datums.battery_z, floor_top),
+            &bodies[index].contours,
             diagnostics,
         );
         if !floor_stock.is_finite() || floor_stock < min_floor - 1e-6 {
@@ -373,18 +338,7 @@ pub(super) fn apply_typing_wedge(
                 ),
                 vec!["battery".into(), body_id.clone()],
             ));
-        } else if !skirt_blocked
-            && !hardware_blocked
-            && !check_cnc_pocket_access(
-                ctx,
-                &body_id,
-                &ring,
-                &points,
-                floor_top - ctx.datums.battery_z,
-                &bodies[index].contours,
-                diagnostics,
-            )
-        {
+        } else if !blocked {
             if !sloped_mode {
                 check_weight_overlaps(ctx, diagnostics, &ring, center, Severity::Warning);
                 pocket_to_cut = Some(BatteryPocketCut::Horizontal {
@@ -646,23 +600,14 @@ pub(super) fn apply_flat_floor_battery_pocket(
         x: (lo.x + hi.x) / 2.0,
         y: (lo.y + hi.y) / 2.0,
     };
-    let cnc_blocked = check_cnc_pocket_access(
+    let blocked = pocket_blocked(
         ctx,
         &body_id,
+        battery,
         &ring,
         &points,
-        depth,
-        &bodies[index].contours,
-        diagnostics,
-    );
-    let skirt_blocked =
-        overlap_skirt_blocks_pocket(ctx, &body_id, &points, &bodies[index].contours, diagnostics);
-    let hardware_blocked = under_controller_hardware_blocks_pocket(
-        ctx,
-        battery,
-        &points,
         (ctx.datums.battery_z, floor_top),
-        &body_id,
+        &bodies[index].contours,
         diagnostics,
     );
     let weight_conflicts = battery_fit::flat_floor_weight_conflicts(
@@ -728,12 +673,7 @@ pub(super) fn apply_flat_floor_battery_pocket(
             vec!["battery".into(), format!("badge:{}", conflict.badge_id)],
         ));
     }
-    if cnc_blocked
-        || skirt_blocked
-        || hardware_blocked
-        || !weight_conflicts.is_empty()
-        || !badge_conflicts.is_empty()
-    {
+    if blocked || !weight_conflicts.is_empty() || !badge_conflicts.is_empty() {
         return;
     }
     let body = &mut bodies[index].body;
@@ -783,6 +723,27 @@ pub(super) mod tests {
         }
     }
 
+    fn blocked(
+        ctx: &CompileContext<'_>,
+        battery: &MechanicalBattery,
+        points: &[Vec2],
+        band: (f64, f64),
+        shell: &[Contour],
+        diagnostics: &mut Vec<Finding>,
+    ) -> bool {
+        let ring = ExactRing::from_polygon(points);
+        pocket_blocked(
+            ctx,
+            "bottom",
+            battery,
+            &ring,
+            points,
+            band,
+            shell,
+            diagnostics,
+        )
+    }
+
     fn overlapped_config(edge_clearance_mm: f64) -> MechanicalConfiguration {
         let mut spec = two_piece_spec(4.0, None, None);
         spec.overlap = Some(ShellOverlapSpec {
@@ -817,19 +778,26 @@ pub(super) mod tests {
         let map = KeepoutMap::from_configuration(&config);
         let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -config.pcb_thickness));
         let ctx = compile_context(&document, &config, &shell, &map, &datums);
+        let battery = MechanicalBattery {
+            placement: BatteryPlacement::Manual,
+            ..under_controller_battery()
+        };
+        let band = (-2.0, -1.0);
         let mut diagnostics = Vec::new();
-        assert!(!overlap_skirt_blocks_pocket(
+        assert!(!blocked(
             &ctx,
-            "bottom",
+            &battery,
             &interior,
+            band,
             &shell,
             &mut diagnostics
         ));
         assert!(diagnostics.is_empty());
-        assert!(overlap_skirt_blocks_pocket(
+        assert!(blocked(
             &ctx,
-            "bottom",
+            &battery,
             &near_wall,
+            band,
             &shell,
             &mut diagnostics
         ));
@@ -846,10 +814,11 @@ pub(super) mod tests {
             EnclosureDatums::solve(DatumSolveInput::new(&plain, -plain.pcb_thickness));
         let plain_ctx = compile_context(&document, &plain, &shell, &plain_map, &plain_datums);
         let mut diagnostics = Vec::new();
-        assert!(!overlap_skirt_blocks_pocket(
+        assert!(!blocked(
             &plain_ctx,
-            "bottom",
+            &battery,
             &near_wall,
+            band,
             &shell,
             &mut diagnostics
         ));
@@ -913,12 +882,12 @@ pub(super) mod tests {
         // A pocket ring across a housing at the corridor band blocks.
         let housing = mount.groups()[0].housing_board[0].clone();
         let mut diagnostics = Vec::new();
-        assert!(under_controller_hardware_blocks_pocket(
+        assert!(blocked(
             &ctx,
             &battery,
             &housing,
             corridor.z_range,
-            "bottom",
+            &shell,
             &mut diagnostics,
         ));
         assert_eq!(diagnostics.len(), 1);
@@ -929,22 +898,22 @@ pub(super) mod tests {
         assert_eq!(diagnostics[0].severity, Severity::Error);
         // Disjoint Z, manual placement, and legacy sockets never block.
         let mut diagnostics = Vec::new();
-        assert!(!under_controller_hardware_blocks_pocket(
+        assert!(!blocked(
             &ctx,
             &battery,
             &housing,
             (-20.0, -19.0),
-            "bottom",
+            &shell,
             &mut diagnostics
         ));
         let mut manual = battery.clone();
         manual.placement = BatteryPlacement::Manual;
-        assert!(!under_controller_hardware_blocks_pocket(
+        assert!(!blocked(
             &ctx,
             &manual,
             &housing,
             corridor.z_range,
-            "bottom",
+            &shell,
             &mut diagnostics
         ));
         let mut legacy = document.clone();
@@ -958,12 +927,12 @@ pub(super) mod tests {
         )
         .unwrap();
         legacy_ctx.battery_mount = Some(legacy_mount.mount.as_ref().unwrap());
-        assert!(!under_controller_hardware_blocks_pocket(
+        assert!(!blocked(
             &legacy_ctx,
             &battery,
             &housing,
             corridor.z_range,
-            "bottom",
+            &shell,
             &mut diagnostics
         ));
         assert!(diagnostics.is_empty());

@@ -700,6 +700,24 @@ fn project_battery_conflict(
                 covered_blockers.insert("closure-reach".to_owned());
                 ("Closure screws cannot reach".to_owned(), message.clone())
             }
+            BatteryBlockReason::PocketSkirtClearance { edge_clearance_mm } => {
+                covered_blockers.insert("pocket-skirt".to_owned());
+                (
+                    "Pocket breaks skirt wall · move battery inward".to_owned(),
+                    format!(
+                        "Recessed battery pocket breaks the {edge_clearance_mm:.2} mm overlap edge clearance to the shell wall."
+                    ),
+                )
+            }
+            BatteryBlockReason::PocketHardware { volume_id, .. } => {
+                covered_blockers.insert(format!("pocket-hardware:{volume_id}"));
+                (
+                    "Pocket hits socket hardware · move battery".to_owned(),
+                    format!(
+                        "Recessed battery pocket breaks into socket hardware '{volume_id}' under the controller."
+                    ),
+                )
+            }
             reason @ (BatteryBlockReason::Containment
             | BatteryBlockReason::ExitContainment
             | BatteryBlockReason::CableContainment

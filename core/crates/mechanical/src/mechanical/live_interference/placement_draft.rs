@@ -2934,6 +2934,16 @@ impl PlacementEvaluator {
                 BatteryBlockReason::ClosureReach(message) => {
                     wall("closure-reach".into(), message.clone(), fit.floor_z)
                 }
+                BatteryBlockReason::PocketSkirtClearance { edge_clearance_mm } => wall(
+                    "pocket-skirt".into(),
+                    format!("{edge_clearance_mm:.2} mm overlap skirt web"),
+                    fit.floor_z,
+                ),
+                BatteryBlockReason::PocketHardware { volume_id, .. } => wall(
+                    format!("pocket-hardware:{volume_id}"),
+                    format!("socket hardware {volume_id}"),
+                    fit.floor_z,
+                ),
                 BatteryBlockReason::SandwichLayer(layer_id)
                 | BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
                     let label =
