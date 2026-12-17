@@ -23,14 +23,12 @@
 //! ignored (treated as stock), so exotic sculpting can only false-positive,
 //! never false-negative.
 
-use crate::geometry::tessellate_exact_ring;
-use crate::geometry2d::{BooleanOverlayRule, FloatPath, OutlineClipper, polygon_path};
+use crate::case::band_sweep;
+use crate::geometry2d::{FloatPath, OutlineClipper, polygon_path};
 use crate::model::*;
-use boardstudio_contracts::Vec3;
+use std::borrow::Cow;
 
-const Z_EPSILON: f64 = 1e-8;
 const AREA_EPSILON_MM2: f64 = 1e-6;
-const ARC_CHORD_ERROR_MM: f64 = 0.02;
 
 /// Fixed stock blocking a swept corridor in one prepared body.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,171 +66,24 @@ fn is_fixed_stock(role: BodyRole) -> bool {
     !is_moving_stock(role)
 }
 
-fn ring_path(ring: &ExactRing) -> FloatPath {
-    polygon_path(&tessellate_exact_ring(ring, ARC_CHORD_ERROR_MM))
-}
-
-fn circle(at: Vec2, radius: f64, material: bool) -> FloatPath {
-    // 32-segment discs matching motion validation: material discs are
-    // circumscribed (never underestimate stock), cut discs stay inscribed
-    // (hole underestimated = stock overestimated). Both stay conservative.
-    let radius = if material {
-        radius / (std::f64::consts::PI / 32.0).cos()
-    } else {
-        radius
-    };
-    polygon_path(&crate::geometry2d::regular_polygon(
-        at, radius, radius, 32, true,
-    ))
-}
-
-fn op_span(op: &BodyOp) -> Option<(f64, f64)> {
-    match op {
-        BodyOp::Extrude { z_min, z_max, .. }
-        | BodyOp::UnionPrism { z_min, z_max, .. }
-        | BodyOp::SubtractPrism { z_min, z_max, .. }
-        | BodyOp::UnionCylinder { z_min, z_max, .. }
-        | BodyOp::SubtractCylinder { z_min, z_max, .. }
-        | BodyOp::SubtractCone { z_min, z_max, .. }
-        | BodyOp::StepRabbet { z_min, z_max, .. } => Some((*z_min, *z_max)),
-        BodyOp::ClipPlane { .. }
-        | BodyOp::CrossBore { .. }
-        | BodyOp::PerimeterChamfer { .. }
-        | BodyOp::SubtractSlopedPocket { .. } => None,
-    }
-}
-
-/// Material XY of `body` inside `[band_lo, band_hi]`, ignoring all cut metadata.
+/// Material XY of `body` inside one Z band, ignoring all cut metadata.
 ///
 /// Only op geometry (`ring`, `at`/`radius`, `z_min`/`z_max`, `inset`) feeds the
 /// fold; `semantic` and `id` never do, so a decoy tag or a missing tag cannot
-/// change the answer.
+/// change the answer. Sections lower every Z-bounded op once per body and the
+/// [`band_sweep::BandFolder`] resumes each band from its longest common
+/// prefix, so tessellation and shared overlays run once, not once per band.
 fn band_material(
+    folder: &mut band_sweep::BandFolder<'_>,
     body: &CaseBody,
-    band_lo: f64,
-    band_hi: f64,
+    band: band_sweep::ZRange,
     clipper: &mut OutlineClipper,
 ) -> Vec<FloatPath> {
-    let mut material: Vec<FloatPath> = Vec::new();
-    for op in &body.ops {
-        let Some((lo, hi)) = op_span(op) else {
-            continue;
-        };
-        if hi <= band_lo + Z_EPSILON || lo >= band_hi - Z_EPSILON {
-            continue;
-        }
-        match op {
-            BodyOp::Extrude { outer, holes, .. } => {
-                let mut shape = vec![crate::geometry::ensure_ccw(&ring_path(outer))];
-                for hole in holes {
-                    let cutter = crate::geometry::ensure_ccw(&ring_path(hole));
-                    shape = clipper
-                        .difference(&shape, std::slice::from_ref(&cutter))
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    if shape.is_empty() {
-                        break;
-                    }
-                }
-                if !shape.is_empty() {
-                    material = clipper
-                        .union(&material, &shape)
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                }
-            }
-            BodyOp::UnionPrism { ring, .. } => {
-                let shape = vec![crate::geometry::ensure_ccw(&ring_path(ring))];
-                material = clipper
-                    .union(&material, &shape)
-                    .into_iter()
-                    .flatten()
-                    .collect();
-            }
-            BodyOp::UnionCylinder { at, radius, .. } => {
-                let shape = vec![crate::geometry::ensure_ccw(&circle(*at, *radius, true))];
-                material = clipper
-                    .union(&material, &shape)
-                    .into_iter()
-                    .flatten()
-                    .collect();
-            }
-            BodyOp::SubtractPrism { ring, .. } => {
-                if material.is_empty() {
-                    continue;
-                }
-                let cutter = crate::geometry::ensure_ccw(&ring_path(ring));
-                material = clipper
-                    .difference(&material, std::slice::from_ref(&cutter))
-                    .into_iter()
-                    .flatten()
-                    .collect();
-            }
-            BodyOp::SubtractCylinder { at, radius, .. } => {
-                if material.is_empty() {
-                    continue;
-                }
-                let cutter = crate::geometry::ensure_ccw(&circle(*at, *radius, false));
-                material = clipper
-                    .difference(&material, std::slice::from_ref(&cutter))
-                    .into_iter()
-                    .flatten()
-                    .collect();
-            }
-            BodyOp::SubtractCone {
-                at,
-                r_bottom,
-                r_top,
-                ..
-            } => {
-                if material.is_empty() {
-                    continue;
-                }
-                let cutter = crate::geometry::ensure_ccw(&circle(*at, r_bottom.min(*r_top), false));
-                material = clipper
-                    .difference(&material, std::slice::from_ref(&cutter))
-                    .into_iter()
-                    .flatten()
-                    .collect();
-            }
-            BodyOp::StepRabbet { ring, inset, .. } => {
-                if material.is_empty() {
-                    continue;
-                }
-                // Same annular/inner semantics as motion validation: `inset > 0`
-                // removes the outer strip, `inset < 0` removes the inner pocket.
-                let outer = ring_path(ring);
-                let inner = crate::geometry::miter_offset_path(&outer, -inset.abs())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .collect::<Vec<_>>();
-                let cutter = if *inset > 0.0 {
-                    crate::geometry::overlay(&[outer], &inner, BooleanOverlayRule::Difference)
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                } else {
-                    inner
-                };
-                if !cutter.is_empty() {
-                    material = clipper
-                        .difference(&material, &cutter)
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                }
-            }
-            BodyOp::ClipPlane { .. }
-            | BodyOp::CrossBore { .. }
-            | BodyOp::PerimeterChamfer { .. }
-            | BodyOp::SubtractSlopedPocket { .. } => {}
-        }
-        if material.is_empty() {
-            // Later unions can still add stock, so keep folding.
-        }
+    let Some(mut material) = folder.next_material(clipper, |_, _| true) else {
+        return Vec::new();
+    };
+    if material.is_empty() {
+        return material;
     }
     // Tilted overlapping skirts trim via `ClipPlane` after all 2.5D cuts; apply
     // each retained half-space so trimmed air never reports as stock.
@@ -241,111 +92,10 @@ fn band_material(
             break;
         }
         if let BodyOp::ClipPlane { origin, normal, .. } = op {
-            material = keep_half_plane(material, band_lo, band_hi, *origin, *normal);
+            material = band_sweep::keep_half_plane(material, band, *origin, *normal);
         }
     }
     material
-}
-
-fn keep_half_plane(
-    profile: Vec<FloatPath>,
-    band_lo: f64,
-    band_hi: f64,
-    origin: Vec3,
-    normal: Vec3,
-) -> Vec<FloatPath> {
-    // At the Z endpoint nearest the retained half-space, its XY section
-    // encloses every retained slice through the band (motion-validation rule).
-    let near_z = if normal.z >= 0.0 { band_lo } else { band_hi };
-    let signed = |p: [f64; 2]| {
-        (p[0] - origin.x) * normal.x + (p[1] - origin.y) * normal.y + (near_z - origin.z) * normal.z
-    };
-    if profile.iter().flatten().all(|&p| signed(p) <= 0.0) {
-        return profile;
-    }
-    let (lo, hi) =
-        crate::geometry2d::iter_bounds(profile.iter().flatten().map(|&[x, y]| Vec2 { x, y }));
-    let rectangle = [[lo.x, lo.y], [hi.x, lo.y], [hi.x, hi.y], [lo.x, hi.y]];
-    let mut keep = Vec::new();
-    for (a, b) in rectangle
-        .into_iter()
-        .zip(rectangle.into_iter().cycle().skip(1))
-    {
-        let (da, db) = (signed(a), signed(b));
-        if da <= 0.0 {
-            keep.push(a);
-        }
-        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
-            let denom = da - db;
-            if denom.abs() > 1e-12 {
-                let t = da / denom;
-                keep.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
-            }
-        }
-    }
-    if keep.len() < 3 {
-        return Vec::new();
-    }
-    crate::geometry::overlay(&profile, &[keep], BooleanOverlayRule::Intersect)
-        .into_iter()
-        .flatten()
-        .collect()
-}
-
-fn world_material(
-    body: &CaseBody,
-    band_lo: f64,
-    band_hi: f64,
-    material: Vec<FloatPath>,
-) -> (f64, f64, Vec<FloatPath>) {
-    let pose = body.pose;
-    if pose.is_identity() {
-        return (band_lo, band_hi, material);
-    }
-    let transform = |p: [f64; 2], z: f64| {
-        pose.transform_point(Vec3 {
-            x: p[0],
-            y: p[1],
-            z,
-        })
-    };
-    let (bottom, top) = (
-        transform([0.0, 0.0], band_lo).z,
-        transform([0.0, 0.0], band_hi).z,
-    );
-    if pose.x_axis.z.abs().max(pose.y_axis.z.abs()) <= Z_EPSILON {
-        let footprint = material
-            .iter()
-            .map(|ring| {
-                ring.iter()
-                    .map(|&p| {
-                        let p = transform(p, 0.0);
-                        [p.x, p.y]
-                    })
-                    .collect()
-            })
-            .collect();
-        return (bottom.min(top), bottom.max(top), footprint);
-    }
-    // Tilted attachments: convex world footprint + world Z interval stay
-    // conservative (motion-validation rule).
-    let mut z_lo = f64::INFINITY;
-    let mut z_hi = f64::NEG_INFINITY;
-    let points = material
-        .iter()
-        .flatten()
-        .flat_map(|&p| [transform(p, band_lo), transform(p, band_hi)])
-        .map(|p| {
-            z_lo = z_lo.min(p.z);
-            z_hi = z_hi.max(p.z);
-            Vec2 { x: p.x, y: p.y }
-        })
-        .collect::<Vec<_>>();
-    if points.is_empty() || !z_lo.is_finite() || !z_hi.is_finite() {
-        return (band_lo, band_hi, Vec::new());
-    }
-    let hull = crate::geometry2d::convex_hull(points);
-    (z_lo, z_hi, vec![polygon_path(&hull)])
 }
 
 fn shapes_area(shapes: &[FloatPath]) -> f64 {
@@ -459,44 +209,51 @@ fn check_span(
         if !eligible(body.role) {
             continue;
         }
-        // Split the corridor span at every op boundary so each band sees one
-        // constant op set (motion-validation banding, metadata-free).
+        // Lower every Z-bounded op once, then split the corridor span at every
+        // overlapping section boundary so each band sees one constant op set
+        // (motion-validation banding, metadata-free).
+        let sections: Vec<band_sweep::Section> = body
+            .ops
+            .iter()
+            .filter_map(band_sweep::exact_section)
+            .collect();
         let mut levels = vec![corridor_lo, corridor_hi];
-        for op in &body.ops {
-            if let Some((lo, hi)) = op_span(op)
-                && hi > corridor_lo + Z_EPSILON
-                && lo < corridor_hi - Z_EPSILON
+        for section in &sections {
+            if section.z.high > corridor_lo + band_sweep::Z_EPSILON
+                && section.z.low < corridor_hi - band_sweep::Z_EPSILON
             {
-                levels.push(lo.max(corridor_lo));
-                levels.push(hi.min(corridor_hi));
+                levels.push(section.z.low.max(corridor_lo));
+                levels.push(section.z.high.min(corridor_hi));
             }
         }
         levels.sort_unstable_by(f64::total_cmp);
         levels.dedup();
-        for pair in levels.windows(2) {
-            let (band_lo, band_hi) = (pair[0], pair[1]);
-            if band_hi - band_lo <= Z_EPSILON {
-                continue;
-            }
-            let material = band_material(body, band_lo, band_hi, clipper);
+        let bands: Vec<band_sweep::ZRange> = levels
+            .windows(2)
+            .map(|pair| band_sweep::ZRange::new(pair[0], pair[1]))
+            .filter(|band| band.high - band.low > band_sweep::Z_EPSILON)
+            .collect();
+        let mut folder = band_sweep::BandFolder::new(&sections, &bands);
+        for &band in &bands {
+            let material = band_material(&mut folder, body, band, clipper);
             if material.is_empty() {
                 continue;
             }
-            let (world_lo, world_hi, world) = world_material(body, band_lo, band_hi, material);
+            let (world_z, world) = band_sweep::world_band(body, band, Cow::Owned(material));
             if world.is_empty()
-                || world_hi <= corridor_lo + Z_EPSILON
-                || world_lo >= corridor_hi - Z_EPSILON
+                || world_z.high <= corridor_lo + band_sweep::Z_EPSILON
+                || world_z.low >= corridor_hi - band_sweep::Z_EPSILON
             {
                 continue;
             }
-            let hit = clipper.intersect(&world, corridor_xy);
+            let hit = clipper.intersect(world.as_ref(), corridor_xy);
             let shapes: Vec<FloatPath> = hit.into_iter().flatten().collect();
             let area = shapes_area(&shapes);
             if area > AREA_EPSILON_MM2 {
                 return Err(PreparedStockBlock {
                     body_id: body.id.clone(),
-                    z_lo: world_lo.max(corridor_lo),
-                    z_hi: world_hi.min(corridor_hi),
+                    z_lo: world_z.low.max(corridor_lo),
+                    z_hi: world_z.high.min(corridor_hi),
                     area_mm2: area,
                 });
             }

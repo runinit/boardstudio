@@ -2,9 +2,10 @@ use super::super::super::shared::*;
 use super::travel_cache::{MovingBody, Travel, profile_bounds};
 use super::{
     ARC_CHORD_ERROR, BandFolder, Difference, Intersect, Section, Union, Z_EPSILON, ZRange, bands,
-    circle, combine, ring_path, section_material,
+    combine, keep_half_plane, ring_path, section_material, world_band,
 };
-use crate::geometry2d::{FloatPath, aabbs_overlap, convex_hull, polygon_path};
+use crate::case::band_sweep::exact_section as canonical_exact_section;
+use crate::geometry2d::{FloatPath, aabbs_overlap, polygon_path};
 use crate::mechanical::profiles::transform_part_points;
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::mechanical::types::{board_parts, first_definitions_index};
@@ -92,126 +93,21 @@ fn pcb_stock_sections(pcb: &CaseIR) -> Option<Vec<Section>> {
     Some(sections)
 }
 
+/// Metadata-tagged lowering of one [`BodyOp`]: the canonical
+/// [`canonical_exact_section`] never inspects `id` or `semantic`, so the
+/// `hard-stop` tagging for unioned bosses/supports lives here, in this
+/// wrapper, exactly once.
 fn exact_section(op: &BodyOp) -> Option<Section> {
-    let (low, high, profile, rule) = match op {
-        BodyOp::Extrude {
-            outer,
-            holes,
-            z_min,
-            z_max,
-            ..
-        } => (
-            z_min,
-            z_max,
-            std::iter::once(ring_path(outer))
-                .chain(holes.iter().map(ring_path))
-                .collect(),
-            Union,
-        ),
-        BodyOp::UnionPrism {
-            ring, z_min, z_max, ..
-        } => (z_min, z_max, vec![ring_path(ring)], Union),
-        BodyOp::SubtractPrism {
-            ring, z_min, z_max, ..
-        } => (z_min, z_max, vec![ring_path(ring)], Difference),
-        BodyOp::UnionCylinder {
-            at,
-            radius,
-            z_min,
-            z_max,
-            ..
-        } => (z_min, z_max, vec![circle(*at, *radius, true)], Union),
-        BodyOp::SubtractCylinder {
-            at,
-            radius,
-            z_min,
-            z_max,
-            ..
-        } => (z_min, z_max, vec![circle(*at, *radius, false)], Difference),
-        BodyOp::SubtractCone {
-            at,
-            r_bottom,
-            r_top,
-            z_min,
-            z_max,
-            ..
-        } => (
-            z_min,
-            z_max,
-            vec![circle(*at, r_bottom.min(*r_top), false)],
-            Difference,
-        ),
-        BodyOp::StepRabbet {
-            ring,
-            z_min,
-            z_max,
-            inset,
-            ..
-        } => {
-            let outer = ring_path(ring);
-            let inner = crate::geometry::miter_offset_path(&outer, -inset.abs())
-                .into_iter()
-                .flatten()
-                .flatten()
-                .collect::<Vec<_>>();
-            let profile = if *inset > 0.0 {
-                combine(&[outer], &inner, Difference)
-            } else {
-                inner
-            };
-            (z_min, z_max, profile, Difference)
-        }
-        BodyOp::ClipPlane { .. }
-        | BodyOp::CrossBore { .. }
-        | BodyOp::PerimeterChamfer { .. }
-        | BodyOp::SubtractSlopedPocket { .. } => {
-            return None;
-        }
-    };
-    let section = Section::new(*low, *high, profile, rule);
+    let section = canonical_exact_section(op)?;
     Some(match op {
-        BodyOp::UnionPrism { id, .. } | BodyOp::UnionCylinder { id, .. } => section.support(id),
+        BodyOp::UnionPrism { id, .. } | BodyOp::UnionCylinder { id, .. } => section
+            .with_hard_stop(id.starts_with("hard-stop:") || id.starts_with("boss:hard-stop:")),
         _ => section,
     })
 }
 
 pub fn sections(body: &PreparedCaseIR) -> Vec<Section> {
     body.body.ops.iter().filter_map(exact_section).collect()
-}
-
-fn keep_half_plane(
-    profile: Vec<FloatPath>,
-    z: ZRange,
-    origin: Vec3,
-    normal: Vec3,
-) -> Vec<FloatPath> {
-    // At the Z endpoint nearest the retained half-space, its XY section
-    // encloses every retained slice throughout the band.
-    let near_z = if normal.z >= 0.0 { z.low } else { z.high };
-    let signed = |[x, y]: [f64; 2]| {
-        (x - origin.x) * normal.x + (y - origin.y) * normal.y + (near_z - origin.z) * normal.z
-    };
-    if profile.iter().flatten().all(|&p| signed(p) <= 0.0) {
-        return profile;
-    }
-    let (lo, hi) =
-        crate::geometry2d::iter_bounds(profile.iter().flatten().map(|&[x, y]| Vec2 { x, y }));
-    let rectangle = [[lo.x, lo.y], [hi.x, lo.y], [hi.x, hi.y], [lo.x, hi.y]];
-    let mut keep = Vec::new();
-    for (a, b) in rectangle
-        .into_iter()
-        .zip(rectangle.into_iter().cycle().skip(1))
-    {
-        let (da, db) = (signed(a), signed(b));
-        if da <= 0.0 {
-            keep.push(a);
-        }
-        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
-            let t = da / (da - db);
-            keep.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
-        }
-    }
-    combine(&profile, &[keep], Intersect)
 }
 
 fn sculpted_profile(body: &CaseBody, z: ZRange, mut profile: Vec<FloatPath>) -> Vec<FloatPath> {
@@ -270,56 +166,6 @@ fn sculpted_profile(body: &CaseBody, z: ZRange, mut profile: Vec<FloatPath>) -> 
         }
     }
     profile
-}
-
-fn world_band<'a>(
-    body: &CaseBody,
-    z: ZRange,
-    profile: Cow<'a, [FloatPath]>,
-) -> (ZRange, Cow<'a, [FloatPath]>) {
-    let pose = body.pose;
-    if pose.is_identity() {
-        return (z, profile);
-    }
-    let transform = |[x, y]: [f64; 2], z| pose.transform_point(Vec3 { x, y, z });
-    let (bottom, top) = (
-        transform([0.0, 0.0], z.low).z,
-        transform([0.0, 0.0], z.high).z,
-    );
-    if pose.x_axis.z.abs().max(pose.y_axis.z.abs()) <= Z_EPSILON {
-        let footprint = profile
-            .iter()
-            .map(|ring| {
-                ring.iter()
-                    .map(|&p| {
-                        let p = transform(p, 0.0);
-                        [p.x, p.y]
-                    })
-                    .collect()
-            })
-            .collect();
-        return (
-            ZRange::new(bottom.min(top), bottom.max(top)),
-            Cow::Owned(footprint),
-        );
-    }
-    // For a tilted attachment, project every prism corner into the world frame.
-    // A convex enclosing footprint and height interval keep the check conservative.
-    let mut z_world = ZRange::new(f64::INFINITY, f64::NEG_INFINITY);
-    let points = profile
-        .iter()
-        .flatten()
-        .flat_map(|&p| [transform(p, z.low), transform(p, z.high)])
-        .map(|p| {
-            z_world.low = z_world.low.min(p.z);
-            z_world.high = z_world.high.max(p.z);
-            Vec2 { x: p.x, y: p.y }
-        })
-        .collect();
-    (
-        z_world,
-        Cow::Owned(vec![polygon_path(&convex_hull(points))]),
-    )
 }
 
 fn resolve_travel(config: &MechanicalConfiguration) -> Result<Travel, String> {
