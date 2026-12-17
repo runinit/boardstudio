@@ -14,10 +14,21 @@ RUNNER = importlib.import_module("run-wasm-tests")
 
 
 class PageRunnerTests(unittest.TestCase):
+    FAKE_NAMES = ["another::test_c", "presentation::a::test_a", "presentation::b::test_b"]
+    MISSING = object()
+
     def run_fixture(self, mode, *selection):
+        code, report, _ = self.run_fixture_with_baseline(
+            mode, {"tests": list(self.FAKE_NAMES), "removed": []}, *selection)
+        return code, report
+
+    def run_fixture_with_baseline(self, mode, baseline, *selection):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             report = root / "results.json"
+            baseline_path = root / "wasm-tests-baseline.json"
+            if baseline is not self.MISSING:
+                baseline_path.write_text(json.dumps(baseline))
             fake = root / "runner.py"
             fake.write_text("""
 import os
@@ -43,9 +54,10 @@ else:
         sys.exit(2)
 """)
             env = {RUNNER.RUNNER_ENV: f"{sys.executable} {fake}", "MODE": mode}
-            with patch.dict(os.environ, env):
+            with patch.dict(os.environ, env), patch.object(RUNNER, "BASELINE", baseline_path):
                 code = RUNNER.main(["--root", tmp, "--result-json", str(report), *selection])
-            return code, json.loads(report.read_text())
+            recorded = baseline_path.read_text() if baseline_path.is_file() else None
+            return code, json.loads(report.read_text()), recorded
 
     def test_all_runs_each_listed_name_once_with_isolate(self):
         code, report = self.run_fixture("pass", "--all", "--depth", "1", "--isolate", "presentation::a::")
@@ -71,6 +83,44 @@ else:
         code, report = self.run_fixture("pass", "--files", "web/src/presentation/absent.rs")
         self.assertNotEqual(code, 0)
         self.assertIn("no listed WASM tests", report["problems"][0])
+
+    def test_removed_baselined_test_fails_naming_the_id(self):
+        baseline = {"tests": [*self.FAKE_NAMES, "presentation::gone::test_old"], "removed": []}
+        code, report, _ = self.run_fixture_with_baseline("pass", baseline, "--all", "--depth", "1")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(report["complete"])
+        self.assertTrue(any("presentation::gone::test_old" in problem for problem in report["problems"]),
+                        report["problems"])
+        self.assertTrue(any("--update-baseline" in problem for problem in report["problems"]),
+                        report["problems"])
+
+    def test_removal_allowlisted_with_a_reason_passes(self):
+        baseline = {"tests": [*self.FAKE_NAMES, "presentation::gone::test_old"],
+                    "removed": [{"test": "presentation::gone::test_old",
+                                 "reason": "retired with the legacy shell"}]}
+        code, report, _ = self.run_fixture_with_baseline("pass", baseline, "--all", "--depth", "1")
+        self.assertEqual(code, 0, report["problems"])
+        self.assertTrue(report["complete"])
+
+    def test_allowlisted_test_listed_again_fails(self):
+        baseline = {"tests": list(self.FAKE_NAMES),
+                    "removed": [{"test": self.FAKE_NAMES[0], "reason": "stale entry"}]}
+        code, report, _ = self.run_fixture_with_baseline("pass", baseline, "--all", "--depth", "1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("listed again", report["problems"][0])
+
+    def test_missing_baseline_fails_closed(self):
+        code, report, _ = self.run_fixture_with_baseline("pass", self.MISSING, "--all", "--depth", "1")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(report["complete"])
+        self.assertTrue(any("--update-baseline" in problem for problem in report["problems"]),
+                        report["problems"])
+
+    def test_update_baseline_records_the_listing(self):
+        code, report, recorded = self.run_fixture_with_baseline(
+            "pass", {"tests": ["stale::old"], "removed": []}, "--all", "--depth", "1", "--update-baseline")
+        self.assertEqual(code, 0, report["problems"])
+        self.assertEqual(json.loads(recorded)["tests"], sorted(self.FAKE_NAMES))
 
     def test_list_cache_uses_wasm_digest_and_custom_runner_bypasses_it(self):
         with tempfile.TemporaryDirectory() as directory:
