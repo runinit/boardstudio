@@ -28,12 +28,26 @@ The 2026-12-17 catalog advertised these five free routes through `acpRegistry_cm
 2. Verify the first change from each unfamiliar route before increasing scope. Check its diff, actual test execution and retained behavior. Narrow scope after incomplete attempts. Keep independent review separate from authorship and reserve enough capacity for integration and final review.
 3. Recheck eligibility after a catalog or launch error. Report models used, exclusions, capacity failures and known reset times in the wave handoff. A catalog entry establishes availability for selection only. Never infer remaining quota from it.
 
+## Approved implementation fallbacks
+
+When no suitable free model is available, rotate among these user-approved routes for unpinned work. Use the same least-used rule and break ties in the order below. Return to free routes for new assignments as capacity recovers. Record the reason for fallback and the actual route. These routes may consume usage.
+
+| Model | Provider | Model ID | Option |
+| --- | --- | --- | --- |
+| Spark High | `muse` | `muse-spark-1.3` | `reasoningEffort: "high"` |
+| Ember Max | `muse` | `muse-ember-1.1` | `reasoningEffort: "max"` |
+| Terra | `acpRegistry_cmd` | `gpt-6.1-terra` | Provider default, omit effort |
+| Astra Low | `codex` | `gpt-6.3-astra` | `reasoningEffort: "low"` |
+| Sonnet Medium | `claudeAgent` | `claude-sonnet-5-5` | `effort: "medium"` |
+
+Apply provider cooldowns across both pools. A shared `acpRegistry_cmd` limit also rules out Terra. A Muse account limit rules out both Spark and Ember. Skip and report unavailable combinations. Never change the effort or use an unapproved route to bypass a limit.
+
 ## Capacity and recovery
 
 - Respect reported low-balance warnings, reset times and Retry-After. On a model-specific limit, skip that model until reset and rotate to the next eligible free model. Without a reset time, park it for the wave and reassess on the next real assignment.
-- All five routes share a provider and may share limits. On a provider/account limit, pause the whole affected pool until reset or confirmed recovery. Treat ambiguous 429s as shared pressure until clarified. Avoid retry bursts, repeated probes, and switching accounts to bypass a limit.
+- All five free routes share a provider and may share limits. On a provider/account limit, pause the whole affected pool until reset or confirmed recovery. Treat ambiguous 429s as shared pressure until clarified. Avoid retry bursts, repeated probes, and switching accounts to bypass a limit.
 - Before reassignment, ensure the original writer has stopped. Inspect worktree status including untracked files, diff and commits against the wave base. Preserve partial work, hand off only the remaining scope and follow the [cleanup checklist](../../AGENTS.md#required-cleanup-after-every-task). Never duplicate an active lane.
-- When the pool is exhausted, continue independent work within the coordinator's existing remit. Report blocked assignments and the earliest known reset. Never silently escalate to paid, subscription or unverified routes. OpenCode was disabled at inventory time. Unsuffixed Ember and DeepSeek IDs do not establish free access.
+- When both pools are exhausted, continue independent work within the coordinator's existing remit. Report blocked assignments and the earliest known reset. Other routes require separate authorization.
 
 ## Other authorized routes
 

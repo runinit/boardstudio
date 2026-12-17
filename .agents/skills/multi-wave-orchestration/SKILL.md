@@ -32,6 +32,26 @@ and review requests read-only with respect to the product.
   previous handoff. Assign the least-used suitable free models to independent
   implementation tasks. Keep explicit user selections and exclusions intact.
 
+  If free capacity is unavailable, use the [approved implementation fallbacks](../../../docs/agents/model-routing.md#approved-implementation-fallbacks).
+
+## Long-running assignments
+
+- In the brief, request a short progress report about every 20 minutes at the
+  next safe checkpoint, and immediate notice of blockers. Include the last
+  verified milestone, current work or command, and any help needed.
+- Track start and last progress times in the existing wave notes. About every
+  20 minutes while active, the coordinator reviews delivered updates for all
+  long-running assignments together. At the next wake, catch up on overdue
+  checks. Distinguish build-lock waits and slow gates from failures. Silence
+  alone does not justify replacing a writer.
+- The coordinator may use one lightweight read-only helper to summarize
+  available reports across lanes and flag missing updates, quota warnings
+  and blockers. Prefer an idle free route. Give it no worktree, builds or
+  authority to reassign work. End its assignment with the wave.
+- Follow T3 completion notifications and the tool's next action. Neither the
+  coordinator nor a helper may poll running delegates, run watcher loops or
+  start recurring schedules. A blocked tool call can delay a check-in.
+
 ## Brief the owners
 
 For [pre-release schema changes](../../../docs/adr/0046-pre-release-compatibility.md),
