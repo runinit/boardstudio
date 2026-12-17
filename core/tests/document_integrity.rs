@@ -69,6 +69,13 @@ fn duplicate(document: &mut Value, collection: &str) {
     entries.push(first);
 }
 
+/// A typed matrix update decoding `matrix` from its JSON fixture.
+///
+/// Pure construction shared by this module's setups; no assertion moves in here.
+fn set_matrix_json(matrix: Value) -> EditOperation {
+    fixture::set_matrix(serde_json::from_value(matrix).expect("matrix fixture"))
+}
+
 fn assert_error(reply: &Result<Value, String>) {
     assert!(reply.is_err(), "expected an error, got {reply:?}");
 }
@@ -185,17 +192,8 @@ fn rigid_column_translation_uses_steps_under_bend_and_preserves_other_columns() 
     matrix["columns"] = json!(3);
     matrix["columnLayout"] = json!([{"splay": 12.0}, {"rotation": 18.0}]);
     matrix["rowLayout"] = json!([{"bend": 30.0}]);
-    let mut accepted = fixture::commit_op(
-        &mut engine,
-        "setup",
-        0,
-        &[],
-        EditOperation::SetMatrix {
-            matrix: serde_json::from_value::<Matrix>(matrix).expect("matrix fixture"),
-            definitions: None,
-        },
-    )
-    .expect("setup");
+    let mut accepted =
+        fixture::commit_op(&mut engine, "setup", 0, &[], set_matrix_json(matrix)).expect("setup");
     for column in 0..3 {
         let edited = fixture::commit_op(
             &mut engine,
@@ -702,15 +700,7 @@ fn edits_that_orphan_an_anchor_or_empty_a_layout_are_refused_atomically() {
     shrunk["partIds"] = json!(["a"]);
     // Ticket 19: shrinking detaches dependants with their frame instead of
     // refusing. The anchor never retargets the new key at the old coordinate.
-    edit(
-        &mut engine,
-        0,
-        EditOperation::SetMatrix {
-            matrix: serde_json::from_value::<Matrix>(shrunk).expect("matrix fixture"),
-            definitions: None,
-        },
-    )
-    .expect("detach");
+    edit(&mut engine, 0, set_matrix_json(shrunk)).expect("detach");
     let detached = snapshot_doc(&mut engine);
     assert_eq!(detached["matrices"][1]["anchor"], json!(null));
     assert_eq!(
@@ -727,14 +717,7 @@ fn edits_that_orphan_an_anchor_or_empty_a_layout_are_refused_atomically() {
     let mut unowned = detached["matrices"][1].clone();
     unowned["anchor"] = json!({"matrixId": "missing", "row": 0, "column": 0});
     assert_refused(
-        &edit(
-            &mut engine,
-            1,
-            EditOperation::SetMatrix {
-                matrix: serde_json::from_value::<Matrix>(unowned).expect("matrix fixture"),
-                definitions: None,
-            },
-        ),
+        &edit(&mut engine, 1, set_matrix_json(unowned)),
         "anchor target missing is missing",
     );
     assert_eq!(snapshot_doc(&mut engine), detached);
@@ -861,14 +844,7 @@ fn oversized_matrices_are_refused_atomically_on_open_edit_and_draft_projection()
         let mut matrix = accepted["matrices"][0].clone();
         matrix["rows"] = json!(rows);
         matrix["columns"] = json!(columns);
-        let reply = edit(
-            &mut engine,
-            0,
-            EditOperation::SetMatrix {
-                matrix: serde_json::from_value::<Matrix>(matrix.clone()).expect("matrix fixture"),
-                definitions: None,
-            },
-        );
+        let reply = edit(&mut engine, 0, set_matrix_json(matrix.clone()));
         assert_refused(&reply, DIMENSION_REFUSAL);
         assert_eq!(
             snapshot_doc(&mut engine),
@@ -900,14 +876,7 @@ fn cells_beyond_the_matrix_dimensions_are_refused_by_set_matrix() {
         {"row":0,"column":0,"enabled":true},
         {"row":0,"column":1,"enabled":true}
     ]);
-    let reply = edit(
-        &mut engine,
-        0,
-        EditOperation::SetMatrix {
-            matrix: serde_json::from_value::<Matrix>(matrix).expect("matrix fixture"),
-            definitions: None,
-        },
-    );
+    let reply = edit(&mut engine, 0, set_matrix_json(matrix));
     assert_refused(&reply, "Matrix cells exceed dimensions");
     assert_eq!(snapshot_doc(&mut engine), accepted);
 }

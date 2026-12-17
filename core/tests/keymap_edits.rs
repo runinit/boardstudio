@@ -50,6 +50,31 @@ fn edit_keymap(key_id: &str, keycode: &str) -> EditOperation {
     }
 }
 
+/// A typed board colorway update for `board_id`.
+///
+/// Pure construction shared by this module's setups: each call site keeps
+/// its exact colours inline, and no assertion moves in here.
+fn board_colorway(board_id: &str, color: &str, legend_color: &str) -> EditOperation {
+    EditOperation::SetKeycapBoard {
+        board_id: board_id.into(),
+        change: KeycapBoardChange::Colorway {
+            color: color.into(),
+            legend_color: legend_color.into(),
+        },
+    }
+}
+
+/// A typed key legend update for `key_id`.
+///
+/// Pure construction shared by this module's setups: each call site keeps
+/// its exact key and legend inline, and no assertion moves in here.
+fn key_legend(key_id: &str, value: Option<String>) -> EditOperation {
+    EditOperation::SetKeycapKey {
+        key_id: key_id.into(),
+        change: KeycapKeyChange::Legend { value },
+    }
+}
+
 fn key_press(keycode: &str) -> KeyBinding {
     KeyBinding::KeyPress {
         keycode: keycode.into(),
@@ -150,24 +175,12 @@ fn matrix_and_key_edits_merge_fields_and_distinguish_blank_from_inherited() {
     let doc = document(edit(
         &mut engine,
         3,
-        EditOperation::SetKeycapKey {
-            key_id: "matrix/m/r0c0".into(),
-            change: KeycapKeyChange::Legend {
-                value: Some(String::new()),
-            },
-        },
+        key_legend("matrix/m/r0c0", Some(String::new())),
     ));
     let settings = &doc.keycaps.as_ref().unwrap().keys["matrix/m/r0c0"];
     assert_eq!(settings.legend.as_deref(), Some(""));
     assert_eq!(settings.color.as_deref(), Some("#ff0000"));
-    let doc = document(edit(
-        &mut engine,
-        4,
-        EditOperation::SetKeycapKey {
-            key_id: "matrix/m/r0c0".into(),
-            change: KeycapKeyChange::Legend { value: None },
-        },
-    ));
+    let doc = document(edit(&mut engine, 4, key_legend("matrix/m/r0c0", None)));
     let settings = &doc.keycaps.as_ref().unwrap().keys["matrix/m/r0c0"];
     assert!(settings.legend.is_none());
     assert_eq!(settings.color.as_deref(), Some("#ff0000"));
@@ -179,13 +192,7 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
     let doc = document(edit(
         &mut engine,
         0,
-        EditOperation::SetKeycapBoard {
-            board_id: "board".into(),
-            change: KeycapBoardChange::Colorway {
-                color: "#112233".into(),
-                legend_color: "#ddeeff".into(),
-            },
-        },
+        board_colorway("board", "#112233", "#ddeeff"),
     ));
     assert_eq!(doc.revision, 1);
     let board = &doc.keycaps.as_ref().unwrap().boards["board"];
@@ -197,20 +204,8 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
     assert!(undone.keycaps.is_none(), "one undo restores both colours");
 
     for operation in [
-        EditOperation::SetKeycapBoard {
-            board_id: "board".into(),
-            change: KeycapBoardChange::Colorway {
-                color: "#112233".into(),
-                legend_color: "white".into(),
-            },
-        },
-        EditOperation::SetKeycapBoard {
-            board_id: "missing".into(),
-            change: KeycapBoardChange::Colorway {
-                color: "#112233".into(),
-                legend_color: "#ddeeff".into(),
-            },
-        },
+        board_colorway("board", "#112233", "white"),
+        board_colorway("missing", "#112233", "#ddeeff"),
     ] {
         assert!(edit(&mut engine, undone.revision, operation).is_err());
         assert!(fixture::document(engine.snapshot()).keycaps.is_none());
@@ -219,13 +214,7 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
     document(edit(
         &mut engine,
         undone.revision,
-        EditOperation::SetKeycapBoard {
-            board_id: "board".into(),
-            change: KeycapBoardChange::Colorway {
-                color: "#445566".into(),
-                legend_color: "#ffffff".into(),
-            },
-        },
+        board_colorway("board", "#445566", "#ffffff"),
     ));
 }
 
@@ -264,12 +253,7 @@ fn invalid_targets_values_and_stale_revisions_are_atomic() {
                 value: Some(Vec2 { x: 0.0, y: 1.0 }),
             },
         },
-        EditOperation::SetKeycapKey {
-            key_id: "missing".into(),
-            change: KeycapKeyChange::Legend {
-                value: Some("A".into()),
-            },
-        },
+        key_legend("missing", Some("A".into())),
     ] {
         assert!(edit(&mut engine, 0, operation).is_err());
         let snapshot = fixture::document(engine.snapshot());
