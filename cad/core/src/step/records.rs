@@ -1,3 +1,4 @@
+use cgmath::{InnerSpace, Vector3};
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Exchange, Name, Parameter, Record};
 
@@ -59,6 +60,158 @@ pub(super) fn reference(parameter: &Parameter) -> Result<u64, String> {
         Parameter::Ref(Name::Entity(id)) => Ok(*id),
         _ => Err("expected STEP entity reference".into()),
     }
+}
+
+/// Minimum-arity parameter list for unit/representation records whose optional
+/// trailing attributes may be omitted; exact-arity callers use [`parameters`].
+pub(super) fn list_params(record: &Record, count: usize) -> Result<&[Parameter], String> {
+    let Parameter::List(params) = &record.parameter else {
+        return Err(format!("{} record is not a parameter list", record.name));
+    };
+    if params.len() < count {
+        return Err(format!(
+            "{} record has {} parameters, expected {count}",
+            record.name,
+            params.len()
+        ));
+    }
+    Ok(params)
+}
+
+/// Entity reference as `Option`, for optional links where a missing/non-ref value
+/// is an expected `None` rather than a hard parse error.
+pub(super) fn entity_ref(parameter: &Parameter) -> Option<u64> {
+    match parameter {
+        Parameter::Ref(Name::Entity(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Real or integer STEP number, rejecting non-finite overflow before geometry.
+pub(super) fn real(parameter: &Parameter) -> Result<f64, String> {
+    let value = match parameter {
+        Parameter::Real(v) => *v,
+        Parameter::Integer(v) => *v as f64,
+        _ => return Err("expected numeric STEP parameter".into()),
+    };
+    if !value.is_finite() {
+        return Err("nonfinite STEP numeric value".into());
+    }
+    Ok(value)
+}
+
+/// Scale-safe unit normalization: divide by the largest component first so a very
+/// large direction cannot overflow its square, matching the assembly frame path.
+pub(super) fn normalize_direction(direction: Vector3<f64>) -> Vector3<f64> {
+    let scale = direction
+        .x
+        .abs()
+        .max(direction.y.abs())
+        .max(direction.z.abs());
+    if direction.x.is_finite() && direction.y.is_finite() && direction.z.is_finite() && scale > 0.0
+    {
+        (direction / scale).normalize()
+    } else {
+        direction
+    }
+}
+
+/// Read a named CARTESIAN_POINT/DIRECTION three-vector entity's coordinate or
+/// direction-ratios list (parameter index 1) as finite values.
+pub(super) fn named_vec3(
+    records: &SourceRecords<'_>,
+    id: u64,
+    kind: &str,
+) -> Result<Vector3<f64>, String> {
+    let record = named_record(records, id, kind)?;
+    let params = parameters(record, 2)?;
+    let values = match &params[1] {
+        Parameter::List(values) => values,
+        _ => return Err(format!("{kind} #{id} lacks a coordinate list")),
+    };
+    let [x, y, z] = values.as_slice() else {
+        return Err(format!("{kind} #{id} is not three-dimensional"));
+    };
+    let vector = Vector3::new(real(x)?, real(y)?, real(z)?);
+    if ![vector.x, vector.y, vector.z].iter().all(|c| c.is_finite()) {
+        return Err(format!("{kind} #{id} has non-finite coordinates"));
+    }
+    Ok(vector)
+}
+
+/// AXIS2_PLACEMENT_3D axis/ref_direction parameter (indices 2 and 3), where an
+/// omitted optional (`$`/`*`) means the STEP default. Returned directions are
+/// scale-safe normalized; a zero or non-finite direction rejects the frame.
+pub(super) fn optional_direction(
+    records: &SourceRecords<'_>,
+    parameter: &Parameter,
+) -> Result<Option<Vector3<f64>>, String> {
+    if matches!(parameter, Parameter::NotProvided) {
+        return Ok(None);
+    }
+    let direction = named_vec3(records, reference(parameter)?, "DIRECTION")?;
+    if !direction.x.is_finite()
+        || !direction.y.is_finite()
+        || !direction.z.is_finite()
+        || direction == Vector3::new(0.0, 0.0, 0.0)
+    {
+        return Err("axis placement has a zero or non-finite direction".into());
+    }
+    Ok(Some(normalize_direction(direction)))
+}
+
+const MIN_DIRECTION_SINE: f64 = 1e-12;
+
+/// STEP AXIS2 placement axes: `z` is the axis direction (default +Z), `x` the
+/// reference direction projected perpendicular to `z` with the standard ±X
+/// fallback. An explicitly parallel reference rejects; the returned triple is
+/// `(x, y = z × x, z)`.
+pub(super) fn axis2_axes(
+    z: Option<Vector3<f64>>,
+    reference_direction: Option<Vector3<f64>>,
+) -> Result<(Vector3<f64>, Vector3<f64>, Vector3<f64>), String> {
+    let z = z.unwrap_or_else(Vector3::unit_z);
+    let fallback = if z == Vector3::unit_x() || z == -Vector3::unit_x() {
+        Vector3::unit_y()
+    } else {
+        Vector3::unit_x()
+    };
+    let x = reference_direction.unwrap_or(fallback);
+    if reference_direction.is_some() && z.cross(x).magnitude() <= MIN_DIRECTION_SINE {
+        return Err("axis and reference directions are parallel or near-parallel".into());
+    }
+    let projected = x - x.dot(z) * z;
+    let x = if projected.magnitude2() <= MIN_DIRECTION_SINE * MIN_DIRECTION_SINE {
+        let fallback_projected = fallback - fallback.dot(z) * z;
+        if fallback_projected.magnitude2() <= MIN_DIRECTION_SINE * MIN_DIRECTION_SINE {
+            return Err("parallel mapped placement axes".into());
+        }
+        fallback_projected.normalize()
+    } else {
+        projected.normalize()
+    };
+    Ok((x, z.cross(x), z))
+}
+
+/// Decode an AXIS2_PLACEMENT_3D record (name, location, axis, ref_direction) into a
+/// column-major frame, scaling the origin by the representation length factor;
+/// directions are dimensionless and stay unscaled.
+pub(super) fn axis2_placement_frame(
+    records: &SourceRecords<'_>,
+    record: &Record,
+    factor: f64,
+) -> Result<Matrix4, String> {
+    let params = parameters(record, 4)?;
+    let origin = named_vec3(records, reference(&params[1])?, "CARTESIAN_POINT")? * factor;
+    let z = optional_direction(records, &params[2])?;
+    let reference_direction = optional_direction(records, &params[3])?;
+    let (x, y, z) = axis2_axes(z, reference_direction)?;
+    Ok(Matrix4::from_cols(
+        x.extend(0.0),
+        y.extend(0.0),
+        z.extend(0.0),
+        origin.extend(1.0),
+    ))
 }
 
 // Admission limits per import, shared across all roots and assembly paths.

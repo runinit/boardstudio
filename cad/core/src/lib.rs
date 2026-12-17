@@ -15,7 +15,7 @@ mod profile;
 pub use mesh::MeshBuffers;
 pub use profile::{
     ExactModel, GeneratedAnalysisMesh, GeneratedSourceFace, mesh_profile,
-    mesh_profile_for_analysis, mesh_profile_for_export, mesh_profile_with_retries,
+    mesh_profile_for_analysis, mesh_profile_with_retries,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -30,7 +30,7 @@ mod vec3;
 pub use step::{
     ImportedStep, StepAccuracy, StepFaceOccurrence, StepImportOptions, StepLineOccurrence,
     StepLinePresentation, StepPrecision, StepSourceFace, StepUncertainty, import_step,
-    import_step_with_options, mesh_imported_step,
+    import_step_with_options,
 };
 
 #[cfg(test)]

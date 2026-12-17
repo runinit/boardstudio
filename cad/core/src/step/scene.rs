@@ -1,7 +1,10 @@
 //! Complete representation-item traversal, including exact mapped occurrences.
 mod model;
 mod presentation;
-use super::records::{Matrix4, OccurrenceBudget, named_record, parameters, reference};
+use super::records::{
+    Matrix4, OccurrenceBudget, axis2_axes, axis2_placement_frame, named_record, named_vec3,
+    optional_direction, parameters, real, reference,
+};
 use crate::layered::brep::Vector3;
 use cgmath::{InnerSpace, SquareMatrix};
 use model::MAX_MAPPING_DEPTH;
@@ -197,54 +200,21 @@ impl<'a> Scene<'a> {
         named_record(self.records, id, name)
     }
     pub(super) fn vector(&self, id: u64, kind: &str) -> Result<Vector3, String> {
-        let params = parameters(self.named(id, kind)?, 2)?;
-        let Parameter::List(values) = &params[1] else {
-            return Err(format!("{kind} #{id} lacks coordinates"));
-        };
-        if values.len() != 3 {
-            return Err(format!("{kind} #{id} is not three-dimensional"));
-        }
-        Ok(Vector3::new(
-            real(&values[0])?,
-            real(&values[1])?,
-            real(&values[2])?,
-        ))
+        named_vec3(self.records, id, kind)
     }
     pub(super) fn direction(&self, param: &Parameter) -> Result<Option<Vector3>, String> {
-        if matches!(param, Parameter::NotProvided) {
-            return Ok(None);
-        }
-        let direction = self.vector(reference(param)?, "DIRECTION")?;
-        if !direction.magnitude2().is_finite() || direction.magnitude2() == 0. {
-            return Err("invalid mapped placement direction".into());
-        }
-        Ok(Some(direction.normalize()))
+        optional_direction(self.records, param)
     }
     fn axes(
         &self,
         z: Option<Vector3>,
         x: Option<Vector3>,
     ) -> Result<(Vector3, Vector3, Vector3), String> {
-        let z = z.unwrap_or_else(Vector3::unit_z);
-        let fallback = if z == Vector3::unit_x() || z == -Vector3::unit_x() {
-            Vector3::unit_y()
-        } else {
-            Vector3::unit_x()
-        };
-        let x = x.unwrap_or(fallback);
-        let x = x - z * x.dot(z);
-        if !x.magnitude2().is_finite() || x.magnitude2() <= 1e-24 {
-            return Err("parallel mapped placement axes".into());
-        }
-        let x = x.normalize();
-        Ok((x, z.cross(x), z))
+        axis2_axes(z, x)
     }
     pub(super) fn frame(&self, id: u64, factor: f64) -> Result<Matrix4, String> {
-        let params = parameters(self.named(id, "AXIS2_PLACEMENT_3D")?, 4)?;
-        let origin = self.vector(reference(&params[1])?, "CARTESIAN_POINT")? * factor;
-        let (x, y, z) = self.axes(self.direction(&params[2])?, self.direction(&params[3])?)?;
-        let matrix =
-            Matrix4::from_cols(x.extend(0.), y.extend(0.), z.extend(0.), origin.extend(1.));
+        let record = self.named(id, "AXIS2_PLACEMENT_3D")?;
+        let matrix = axis2_placement_frame(self.records, record, factor)?;
         super::units::validate_placement_matrix(matrix)?;
         Ok(matrix)
     }
@@ -280,15 +250,4 @@ impl<'a> Scene<'a> {
             origin.extend(1.),
         ))
     }
-}
-pub(super) fn real(parameter: &Parameter) -> Result<f64, String> {
-    let value = match parameter {
-        Parameter::Real(v) => *v,
-        Parameter::Integer(v) => *v as f64,
-        _ => return Err("expected mapped numeric value".into()),
-    };
-    if !value.is_finite() {
-        return Err("nonfinite mapped value".into());
-    }
-    Ok(value)
 }

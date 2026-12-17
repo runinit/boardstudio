@@ -5,16 +5,14 @@
 //! ITEM_DEFINED_TRANSFORMATION. Every path prefix from a top node is visited in
 //! source-id order, so the occurrence order is deterministic.
 use super::records::{
-    OccurrenceBudget, SourceRecords, named_record, reference, validate_assembly_completeness,
-    validate_occurrence_identity,
+    OccurrenceBudget, SourceRecords, axis2_placement_frame, named_record, reference,
+    validate_assembly_completeness, validate_occurrence_identity,
 };
 use super::scene;
 use super::units;
-use cgmath::{InnerSpace, Matrix4, SquareMatrix, Vector3};
+use cgmath::{Matrix4, SquareMatrix};
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{Parameter, Record};
-
-const MIN_DIRECTION_SINE: f64 = 1e-12;
 
 struct Node {
     representation: u64,
@@ -219,82 +217,12 @@ impl Graph {
     }
 }
 
-fn vector(records: &SourceRecords<'_>, id: u64, kind: &str) -> Result<Vector3<f64>, String> {
-    let record = named_record(records, id, kind)?;
-    let values = list(param(record, 1)?).ok_or_else(|| format!("{kind} #{id} lacks values"))?;
-    let [x, y, z] = values else {
-        return Err(format!("{kind} #{id} is not three-dimensional"));
-    };
-    let real = |p: &Parameter| match p {
-        Parameter::Real(v) => Ok(*v),
-        Parameter::Integer(v) => Ok(*v as f64),
-        _ => Err(format!("{kind} #{id} has a non-numeric value")),
-    };
-    Ok(Vector3::new(real(x)?, real(y)?, real(z)?))
-}
-
-fn normalize_direction(direction: Vector3<f64>) -> Vector3<f64> {
-    let scale = direction
-        .x
-        .abs()
-        .max(direction.y.abs())
-        .max(direction.z.abs());
-    if direction.x.is_finite() && direction.y.is_finite() && direction.z.is_finite() && scale > 0.0
-    {
-        (direction / scale).normalize()
-    } else {
-        direction
-    }
-}
-
 /// The AXIS2_PLACEMENT_3D frame with its origin in millimetres. Directions are
-/// checked as dimensionless sines after scale-safe normalization.
+/// checked as dimensionless sines after scale-safe normalization; the shared
+/// decode and axis math live in [`super::records::axis2_placement_frame`].
 fn frame(records: &SourceRecords<'_>, id: u64, mm_per_unit: f64) -> Result<Matrix4<f64>, String> {
     let record = named_record(records, id, "AXIS2_PLACEMENT_3D")?;
-    let origin = vector(records, reference(param(record, 1)?)?, "CARTESIAN_POINT")?;
-    let direction = |index: usize| -> Result<Option<Vector3<f64>>, String> {
-        match param(record, index)? {
-            Parameter::NotProvided => Ok(None),
-            p => {
-                let d = vector(records, reference(p)?, "DIRECTION")?;
-                if !d.x.is_finite()
-                    || !d.y.is_finite()
-                    || !d.z.is_finite()
-                    || d == Vector3::new(0.0, 0.0, 0.0)
-                {
-                    return Err("axis placement has a zero or non-finite direction".into());
-                }
-                Ok(Some(normalize_direction(d)))
-            }
-        }
-    };
-    let z = direction(2)?.unwrap_or_else(Vector3::unit_z);
-    let reference_direction = direction(3)?;
-    if let Some(x) = reference_direction
-        && z.cross(x).magnitude() <= MIN_DIRECTION_SINE
-    {
-        return Err("axis and reference directions are parallel or near-parallel".into());
-    }
-    // STEP defaults ref_direction to +X, except when axis is exactly ±X.
-    let fallback = if z == Vector3::unit_x() || z == -Vector3::unit_x() {
-        Vector3::unit_y()
-    } else {
-        Vector3::unit_x()
-    };
-    let x = reference_direction.unwrap_or(fallback);
-    let projected = x - x.dot(z) * z;
-    let x = if projected.magnitude2() <= MIN_DIRECTION_SINE * MIN_DIRECTION_SINE {
-        (fallback - fallback.dot(z) * z).normalize()
-    } else {
-        projected.normalize()
-    };
-    let origin = origin * mm_per_unit;
-    Ok(Matrix4::from_cols(
-        x.extend(0.0),
-        z.cross(x).extend(0.0),
-        z.extend(0.0),
-        origin.extend(1.0),
-    ))
+    axis2_placement_frame(records, record, mm_per_unit)
 }
 
 /// Child-to-parent placement in millimetres: each frame origin is converted

@@ -1,6 +1,6 @@
 use boardstudio_cad::{
     ExactModel, GeneratedAnalysisMesh, build_case, export_step, export_stl, export_stl_with_report,
-    import_step, mesh_profile, mesh_profile_for_analysis, mesh_profile_for_export,
+    import_step, mesh_profile, mesh_profile_for_analysis,
     qualification::prepare_vendor_analysis,
     test_support::{
         exact_rect, exact_rounded_rect, extrude_holed, extrude_polygon as extrude, ops_case,
@@ -305,10 +305,6 @@ fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
         assert_eq!(report.deflection_mm, 0.01);
         assert_eq!(report.bounds_mm, expected_bounds);
         assert_eq!(export_stl(&model, standard).unwrap(), bytes);
-        let preview = mesh_profile(&model).unwrap();
-        let print = mesh_profile_for_export(&model, standard).unwrap();
-        assert_eq!(print.positions.len() / 9, report.triangles as usize);
-        assert!(print.positions.len() > preview.positions.len());
         if input.body.role == BodyRole::Plate {
             check_circular_chords(&edges, [40., 35.], 25., 2., 72);
         } else {
@@ -343,7 +339,6 @@ fn manufacturing_tessellation_rejects_invalid_options_and_collapsed_stl_facets()
                 ..defaults
             },
         ] {
-            assert!(mesh_profile_for_export(&model, options).is_err());
             assert!(export_stl(&model, options).is_err());
         }
     }

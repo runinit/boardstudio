@@ -1,6 +1,4 @@
-use boardstudio_cad::{
-    StepImportOptions, import_step, import_step_with_options, mesh_imported_step,
-};
+use boardstudio_cad::{StepImportOptions, import_step, import_step_with_options};
 
 const TETRA: &[u8] = include_bytes!("fixtures/tetra-mm.step");
 
@@ -80,7 +78,7 @@ fn independent_tetrahedron_retains_exact_geometry_original_bytes_and_mm_mesh() {
     assert_eq!(imported.solid_count(), 1);
     assert_eq!(imported.occurrence_count(), 1);
     assert_bounds(imported.bounds(), [[0., 0., 0.], [2., 3., 4.]]);
-    let mesh = mesh_imported_step(&imported).unwrap();
+    let mesh = imported.mesh();
     assert!(!mesh.positions.is_empty());
     assert_eq!(mesh.positions.len(), mesh.normals.len());
     assert_eq!(mesh.positions.len() % 9, 0);
@@ -980,7 +978,6 @@ fn public_source_line_view_keeps_native_identity_units_and_world_endpoints() {
         }
         assert_eq!(model.original_bytes(), text.as_bytes());
         assert_eq!(model.triangle_faces().len(), 4);
-        assert!(mesh_imported_step(&model).is_err());
     }
 
     let surface_only = import_step(TETRA.to_vec()).unwrap();
@@ -989,7 +986,6 @@ fn public_source_line_view_keeps_native_identity_units_and_world_endpoints() {
     assert_eq!(lines.occurrences().len(), 0);
     assert!(lines.render_positions().is_empty());
     assert!(lines.segment_occurrences().is_empty());
-    assert!(mesh_imported_step(&surface_only).is_ok());
 }
 
 #[test]
