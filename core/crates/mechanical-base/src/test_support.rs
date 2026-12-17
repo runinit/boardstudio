@@ -303,7 +303,8 @@ pub fn board_target() -> MechanicalTarget {
 
 pub fn part_process(id: &str) -> MechanicalPartProcess {
     serde_json::from_value(json!({
-        "partId": id, "method": "cnc", "material": "Aluminium", "thickness": 1.5
+        "partId": id, "method": "cnc", "material": "Aluminium", "thickness": 1.5,
+        "constraintsVersion": "2026-11-jlc-v1"
     }))
     .unwrap()
 }

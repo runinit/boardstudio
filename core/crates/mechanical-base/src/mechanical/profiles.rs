@@ -116,7 +116,7 @@ pub fn default_layer_process(
         method,
         thickness: Some(thickness),
         profile: None,
-        constraints_version: rules::LEGACY_DFM_VERSION.into(),
+        constraints_version: rules::JLC_DFM_VERSION.into(),
     }
 }
 
@@ -151,22 +151,12 @@ pub fn material_is_valid(part_id: &str, method: &PlateMethod, material: &str) ->
 }
 
 pub fn normalize_process_profile(process: &mut MechanicalPartProcess) {
-    if process.profile.is_some() || process.constraints_version == rules::JLC_DFM_VERSION {
+    if process.profile.is_some() {
         process.profile =
             ManufacturingProcessProfile::from_material(&process.method, &process.material);
-        if process.constraints_version.is_empty()
-            || process.constraints_version == rules::LEGACY_DFM_VERSION
-            || process.constraints_version == rules::JLC_DFM_VERSION
-        {
-            process.constraints_version = if process.profile.is_some() {
-                rules::JLC_DFM_VERSION
-            } else {
-                rules::LEGACY_DFM_VERSION
-            }
-            .into();
-        }
-    } else if process.constraints_version.trim().is_empty() {
-        process.constraints_version = rules::LEGACY_DFM_VERSION.into();
+    }
+    if process.constraints_version.trim().is_empty() {
+        process.constraints_version = rules::JLC_DFM_VERSION.into();
     }
 }
 

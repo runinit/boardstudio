@@ -462,7 +462,7 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
     assert_eq!(stored(&doc).method, PlateMethod::Cnc);
     assert_eq!(processes[0].material, "Aluminium");
     assert_eq!(processes[1].material, "Aluminium");
-    assert_eq!(processes[0].constraints_version, "2026-09-24");
+    assert_eq!(processes[0].constraints_version, "2026-11-jlc-v1");
 
     assert!(
         apply_change(

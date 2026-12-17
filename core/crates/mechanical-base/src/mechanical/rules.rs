@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use crate::model::*;
 
-pub const LEGACY_DFM_VERSION: &str = "2026-09-24";
 pub const JLC_DFM_VERSION: &str = "2026-11-jlc-v1";
 
 /// Minimum discrete gasket cut length (mm) for automatic placement and edits.

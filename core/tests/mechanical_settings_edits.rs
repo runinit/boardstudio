@@ -151,7 +151,7 @@ fn part_process(
         material: material.into(),
         thickness,
         profile: None,
-        constraints_version: "2026-09-24".into(),
+        constraints_version: "2026-11-jlc-v1".into(),
     }
 }
 

@@ -559,7 +559,7 @@ fn tray_supports_follow_the_floor_on_a_sheet_bottom() {
 }
 
 #[test]
-fn legacy_web_and_fr4_corners_remain_advisory() {
+fn unconfigured_web_and_fr4_corners_remain_advisory() {
     let mut doc = ProjectDoc::empty("checks", "Checks");
     doc.boards.push(board("board", vec![], 1.6));
     let mut hole = rectangle(0.5, 10., 8., 17.);

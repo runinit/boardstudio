@@ -10,7 +10,7 @@ use crate::geometry2d::{
     cross, distance, iter_bounds, point_segment_distance, regular_polygon, ring_distance,
     ring_edge_segments, segments_cross,
 };
-use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
+use crate::mechanical::dfm::JLC_VERSION;
 use crate::mechanical::shell_builder::ShellBuilder;
 
 const EPSILON: f64 = 1e-7;
@@ -119,10 +119,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             crate::mechanical::rules::is_mechanical_process_target(&process.part_id)
         })
     {
-        if !matches!(
-            process.constraints_version.as_str(),
-            LEGACY_VERSION | JLC_VERSION
-        ) {
+        if process.constraints_version != JLC_VERSION {
             push_finding(
                 &mut findings,
                 format!("version:{}", process.part_id),
@@ -891,5 +888,44 @@ mod tests {
             "allowance must grow the stock-extrude hole"
         );
         assert_eq!(assembly.case.bodies[0].contours, assembly.plate_contours);
+    }
+
+    #[test]
+    fn process_checks_reject_retired_version_and_allow_cut_sheet_current_version() {
+        use crate::model::{MechanicalPartProcess, PlateMethod};
+
+        let mut cfg = config();
+        cfg.part_processes = Some(vec![
+            MechanicalPartProcess {
+                part_id: "plate".into(),
+                method: PlateMethod::Printed,
+                material: "PLA".into(),
+                thickness: Some(1.5),
+                profile: None,
+                constraints_version: "2026-09-24".into(),
+            },
+            MechanicalPartProcess {
+                part_id: "plate-foam".into(),
+                method: PlateMethod::CutSheet,
+                material: "PORON".into(),
+                thickness: Some(1.0),
+                profile: None,
+                constraints_version: JLC_VERSION.into(),
+            },
+        ]);
+        let findings = check(&cfg, &[rectangle(0.0, 0.0, 50.0, 50.0)]);
+        assert!(
+            findings.iter().any(|finding| {
+                finding.id == "mechanical:process:version:plate"
+                    && finding.severity == Severity::Error
+            }),
+            "retired version must produce an error finding: {findings:?}"
+        );
+        assert!(
+            !findings.iter().any(|finding| {
+                finding.id.starts_with("mechanical:process:") && finding.id.ends_with(":plate-foam")
+            }),
+            "cut sheet with current JLC version and no profile must not error: {findings:?}"
+        );
     }
 }

@@ -874,8 +874,8 @@ fn material_selection_activates_profiles_and_method_changes_reconcile_them() {
             .unwrap()
             .clone()
     };
-    use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
-    assert_eq!(bottom(&doc).constraints_version, LEGACY_VERSION);
+    use crate::mechanical::dfm::JLC_VERSION;
+    assert_eq!(bottom(&doc).constraints_version, JLC_VERSION);
     for (change, expected_profile, expected_material, expected_version) in [
         (
             MechanicalChange::Process(ProcessChange::SetMaterial {

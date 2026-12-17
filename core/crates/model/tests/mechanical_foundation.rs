@@ -21,7 +21,7 @@ fn v10_mechanical_fields_default_and_keep_their_wire_shape() {
             "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
             "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.4, "profiles": [],
             "partProcesses": [{"partId": "plate", "method": "printed", "material": "PLA",
-                "thickness": 1.5, "constraintsVersion": "2026-09-24"}]
+                "thickness": 1.5, "constraintsVersion": "2026-11-jlc-v1"}]
         }
     });
     let mut doc: ProjectDoc = serde_json::from_value(legacy.clone()).unwrap();
@@ -33,7 +33,7 @@ fn v10_mechanical_fields_default_and_keep_their_wire_shape() {
     assert!(!instance.mechanical_disabled);
     assert!(configuration.disabled_auto_ports.is_empty());
     assert_eq!(process.profile, None);
-    assert_eq!(process.constraints_version, "2026-09-24");
+    assert_eq!(process.constraints_version, "2026-11-jlc-v1");
 
     let original = to_value(&doc).unwrap();
     assert!(original.get("mechanical_disabled").is_none());

@@ -1,7 +1,7 @@
 //! JLCPCB capability screening for the generated case geometry.
 
 use super::profiles::default_material;
-use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
+use super::rules::{JLC_DFM_VERSION, body_process_record};
 use crate::case::readers::{
     BodyDetails, OpFeatureDetail as FeatureDetail, OpFeatureKind, RegionDetails,
 };
@@ -13,7 +13,6 @@ use crate::geometry2d::{
 use crate::model::*;
 use boardstudio_contracts::{polygon_contains, polygon_signed_area};
 
-pub const LEGACY_VERSION: &str = LEGACY_DFM_VERSION;
 pub const JLC_VERSION: &str = JLC_DFM_VERSION;
 const EPSILON: f64 = 1e-7;
 
@@ -27,7 +26,7 @@ struct Process<'a> {
     method: &'a PlateMethod,
     profile: ManufacturingProcessProfile,
     material: &'a str,
-    strict: bool,
+    selected_profile: bool,
 }
 
 fn process<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> Option<Process<'a>> {
@@ -38,20 +37,19 @@ fn process<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> Option<Pro
         .and_then(|p| p.profile)
         .filter(|p| p.method() == *method)
         .or_else(|| ManufacturingProcessProfile::from_material(method, material))?;
-    let strict =
-        record.is_some_and(|p| p.profile.is_some() || p.constraints_version == JLC_VERSION);
+    let selected_profile = record.is_some_and(|p| p.profile.is_some());
     Some(Process {
         method,
         profile,
         material,
-        strict,
+        selected_profile,
     })
 }
 
 pub fn bottom_rules(config: &MechanicalConfiguration) -> Option<DfmRuleSet> {
     let process = process(config, "bottom")?;
     process
-        .strict
+        .selected_profile
         .then(|| DfmRuleSet::for_profile(process.profile))
 }
 
@@ -80,7 +78,7 @@ pub fn cavity_corner_radius(
 ) -> Option<f64> {
     let process = process(config, part_id)?;
     let tool = DfmRuleSet::for_profile(process.profile).pocket_tool?;
-    process.strict.then(|| {
+    process.selected_profile.then(|| {
         tool.radius
             .1
             .max((10.0 * depth / tool.depth_to_radius).ceil() / 10.0)
@@ -168,12 +166,12 @@ impl BodyCheck<'_> {
     ) {
         let Minimum(error, warning) = minimum;
         if actual + EPSILON < warning {
-            // Legacy documents adopt inferred rules as advisory screening, except FR-4
-            // drill/slot minimums which remain blocking errors for PCB fabrication export.
+            // Parts without an explicit manufacturing profile adopt inferred rules as advisory
+            // screening, except FR-4 drill/slot minimums which remain blocking errors for PCB export.
             let blocking_fr4 = self.process.profile == ManufacturingProcessProfile::JlcPcbFr4
                 && matches!(code, "hole" | "slot");
             let severity = if (actual <= 0.0 && code == "pocket-floor")
-                || ((self.process.strict || blocking_fr4) && actual + EPSILON < error)
+                || ((self.process.selected_profile || blocking_fr4) && actual + EPSILON < error)
             {
                 Severity::Error
             } else {
@@ -232,7 +230,7 @@ impl BodyCheck<'_> {
         };
         let limit = tool.depth_to_radius;
         if radius > EPSILON && depth / radius > limit + EPSILON {
-            let severity = if self.process.strict {
+            let severity = if self.process.selected_profile {
                 Severity::Error
             } else {
                 Severity::Warning
@@ -255,7 +253,7 @@ impl BodyCheck<'_> {
         };
         let radius = radius.unwrap_or(0.);
         if radius <= 0.0 {
-            if !self.process.strict {
+            if !self.process.selected_profile {
                 return;
             }
             self.emit(

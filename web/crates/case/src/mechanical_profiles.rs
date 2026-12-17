@@ -4,9 +4,7 @@ use crate::mechanical_projection::{
 };
 use crate::mechanical_settings::{Fields, MechanicalSettingsPatch, Sender, method_options};
 use boardstudio_core_mechanical::mechanical::change::ProcessChange;
-use boardstudio_core_mechanical::mechanical::rules::{
-    JLC_DFM_VERSION as JLC_CONSTRAINT_VERSION, LEGACY_DFM_VERSION as CONSTRAINT_VERSION,
-};
+use boardstudio_core_mechanical::mechanical::rules::JLC_DFM_VERSION as JLC_CONSTRAINT_VERSION;
 use boardstudio_model::model::{ManufacturingProcessProfile, MechanicalStabilizerKind};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField};
 use boardstudio_web_ui_shared::ui::{
@@ -18,7 +16,7 @@ use std::rc::Rc;
 
 fn constraint_version(version: &str) -> &str {
     if version.is_empty() {
-        CONSTRAINT_VERSION
+        JLC_CONSTRAINT_VERSION
     } else {
         version
     }
@@ -88,7 +86,7 @@ pub(crate) fn ManufacturingSection(
                                 on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::Process(ProcessChange::SetThickness { part_id: id.clone(), thickness })) } }
                         }
                         p { class: "text-muted-foreground text-sm", "Constraint set " code { "{constraint_version(&process.constraints_version)}" } }
-                        if !matches!(process.constraints_version.as_str(), "" | CONSTRAINT_VERSION | JLC_CONSTRAINT_VERSION) {
+                        if !matches!(process.constraints_version.as_str(), "" | JLC_CONSTRAINT_VERSION) {
                             Alert { variant: AlertVariant::Destructive, "Unsupported constraint set. Diagnostics will block export." }
                         }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove process override for {target.name}",
