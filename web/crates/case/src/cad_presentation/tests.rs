@@ -891,7 +891,7 @@ fn panel_groups_mechanical_blockers_in_one_persistent_popover() {
                 })
                 .collect::<Vec<_>>(),
         );
-        let feedback = use_signal(|| Rc::from([]));
+        let feedback = use_signal(|| None);
         let settings_state = crate::mechanical_settings::MechanicalSettingsState {
             generation_ready: false,
             status: None,
@@ -977,7 +977,7 @@ fn diagnostics_banner_texts(generation_ready: bool, errors: usize, warnings: usi
                 .chain((0..warnings).map(|i| finding(Severity::Warning, "warn", i)))
                 .collect::<Vec<_>>(),
         );
-        let feedback = use_signal(|| Rc::from([]));
+        let feedback = use_signal(|| None);
         let settings_state = crate::mechanical_settings::MechanicalSettingsState {
             generation_ready,
             status: None,

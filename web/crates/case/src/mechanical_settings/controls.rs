@@ -3,6 +3,7 @@ use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_model::model::{EnclosureArchitecture, Vec2};
 use boardstudio_web_runtime::MechanicalPreviewPatch;
 use boardstudio_web_ui_shared::inspector_fields::ParametricSliderField;
+use boardstudio_web_ui_shared::scoped_commit::FieldFeedback;
 
 pub(crate) fn gasket_anchor(support: &MechanicalGasketSupport) -> MechanicalGasketAnchor {
     MechanicalGasketAnchor {
@@ -46,11 +47,10 @@ pub(crate) fn is_gasket_layer<T>(layer: &str, supports: &[T], id: impl Fn(&T) ->
         || gasket_support_id(layer)
             .is_some_and(|key| supports.iter().any(|support| id(support) == key))
 }
-/// Sends one patch with a fresh request id; `Copy` so every field closure can own it.
+/// Sends one patch; `Copy` so every field closure can own it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sender {
     pub(crate) identity: ReadSignal<ScopedOwner>,
-    pub(crate) sequence: CopyValue<u64>,
     pub(crate) on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
@@ -88,28 +88,21 @@ impl Sender {
 
     fn submit(self, field_id: String, edit: MechanicalSettingsEdit) {
         let identity = self.identity.peek().clone();
-        submit_settings_request(&identity, self.sequence, self.on_request, field_id, edit);
+        submit_settings_request(&identity, self.on_request, field_id, edit);
     }
 }
 
 pub(super) fn submit_settings_request(
     identity: &ScopedOwner,
-    mut sequence: CopyValue<u64>,
     on_request: EventHandler<MechanicalSettingsRequest>,
     field_id: String,
     edit: MechanicalSettingsEdit,
-) -> bool {
-    let Some(request_id) = sequence.peek().checked_add(1) else {
-        return false;
-    };
-    sequence.set(request_id);
+) {
     on_request.call(MechanicalSettingsRequest {
         identity: identity.clone(),
-        request_id,
         field_id,
         edit,
     });
-    true
 }
 
 /// Selects one axis of a point, so a single-coordinate field can commit the whole point.
@@ -344,7 +337,7 @@ pub(crate) fn SavePcbMountingHoles() -> Element {
             onclick: move |_| {
                 if let Some(status) = status.as_ref() {
                     let change = MechanicalSettingsPatch::InitializeClosures;
-                    submit_settings_request(&status.identity, status.request_sequence, status.on_request,
+                    submit_settings_request(&status.identity, status.on_request,
                         change.field_id(), MechanicalSettingsEdit::Change(change));
                 }
             },
@@ -358,23 +351,18 @@ pub(crate) fn SavePcbMountingHoles() -> Element {
 #[component]
 pub(super) fn SettingsBanner(
     disabled: Option<String>,
-    feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
+    feedback: Signal<Option<FieldFeedback>>,
     hole_error: Option<String>,
     retry_hole: EventHandler<()>,
     hole_loaded: bool,
     editable: bool,
     send: Sender,
 ) -> Element {
-    let feedback_entries = feedback.read().clone();
-    let failure = feedback_entries
-        .iter()
-        .rev()
-        .find(|entry| entry.state == MechanicalSettingsFeedbackState::Failed)
-        .and_then(|entry| entry.message.clone());
-    let failed_init = feedback_entries.iter().any(|entry| {
-        entry.field_id == "InitializeClosures"
-            && entry.state == MechanicalSettingsFeedbackState::Failed
-    });
+    let entry = feedback.read().clone();
+    let failure = entry.as_ref().map(|entry| entry.message.clone());
+    let failed_init = entry
+        .as_ref()
+        .is_some_and(|entry| entry.field_id.as_deref() == Some("InitializeClosures"));
     rsx! {
         if let Some(reason) = disabled { div { role: "status", Callout { "{reason}" } } }
         if let Some(message) = failure { Alert { variant: AlertVariant::Destructive, "{message}" } }

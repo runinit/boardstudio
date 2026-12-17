@@ -9,6 +9,6 @@ pub use companion_placement::{
 };
 pub use layout_component_inspector::{
     ComponentInspectorView, ComponentPositionAxis, LayoutComponentInspector,
-    LayoutComponentInspectorAction, LayoutComponentInspectorLifetime,
-    LayoutComponentInspectorOwner, LayoutComponentInspectorOwnerKey,
+    LayoutComponentInspectorAction, LayoutComponentInspectorOwner,
+    LayoutComponentInspectorOwnerKey,
 };

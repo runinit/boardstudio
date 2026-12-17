@@ -1,14 +1,14 @@
-//! Request dispatch: commit handling and landed/failed feedback.
+//! Request dispatch: synchronous commit handling with single-slot error feedback.
 use super::*;
 use crate::mechanical_pair::reviewed_fingerprint;
 use boardstudio_core_mechanical::mechanical::change::PairChange;
 
-/// The panel's request handler, reporting each outcome as feedback while the
-/// request's scope is still live.
+/// The panel's request handler, reporting a failed outcome while the
+/// request's scope is still live and clearing the error once a request lands.
 pub(super) fn use_settings_request(
     runtime: &Rc<Runtime>,
     hole: Signal<Option<Rc<PartDefinition>>>,
-    mut feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
+    mut feedback: Signal<Option<FieldFeedback>>,
 ) -> EventHandler<MechanicalSettingsRequest> {
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());
     // Stable across renders: `commit`, `hole` and `feedback` are hook-owned
@@ -16,17 +16,15 @@ pub(super) fn use_settings_request(
     use_callback({
         let runtime = runtime.clone();
         move |request: MechanicalSettingsRequest| {
-            let (state, message) = match dispatch_request(&runtime, &commit, hole, &request) {
-                Ok(_) => (MechanicalSettingsFeedbackState::Landed, None),
-                Err(message) => (MechanicalSettingsFeedbackState::Failed, Some(message)),
-            };
+            let result = dispatch_request(&runtime, &commit, hole, &request);
             if runtime.scope().as_ref() == Some(&request.identity.scope) {
-                feedback.set(Rc::from([MechanicalSettingsFeedback {
-                    request_id: request.request_id,
-                    field_id: request.field_id,
-                    state,
-                    message,
-                }]));
+                match result {
+                    Ok(_) => feedback.set(None),
+                    Err(message) => feedback.set(Some(FieldFeedback {
+                        field_id: Some(request.field_id),
+                        message,
+                    })),
+                }
             }
         }
     })
@@ -34,7 +32,7 @@ pub(super) fn use_settings_request(
 
 /// Run one request against the live accepted snapshot: closure initialization
 /// syncs PCB mount requirements; every other patch commits its planned resolver.
-fn dispatch_request(
+pub(in crate::mechanical_settings) fn dispatch_request(
     runtime: &Rc<Runtime>,
     commit: &ScopedCommit,
     hole: Signal<Option<Rc<PartDefinition>>>,
@@ -69,17 +67,19 @@ fn dispatch_request(
     }
     let resolver = plan_patch(request, hole.peek().clone(), &accepted)?;
     let scoped = request.identity.clone();
-    let scope = request.identity.scope.clone();
+    // Liveness is decided by the runtime's current scope, never by the
+    // request's own captured scope (which would trivially match itself).
+    let live_scope = runtime.scope();
     let (live, stale) = if is_reviewed_link(&request.edit) {
         // Reviewed link/mirror actions stay admitted across unrelated
         // edits: document-scoped commit, fingerprint already checked.
         (
-            LiveOwner::document(Some(&scope)),
+            LiveOwner::document(live_scope.as_ref()),
             "The Case scope changed since this pair action was submitted; review it again.",
         )
     } else {
         (
-            LiveOwner::snapshot(Some(&scope)),
+            LiveOwner::snapshot(live_scope.as_ref()),
             "The keyboard changed; review the settings and try again.",
         )
     };

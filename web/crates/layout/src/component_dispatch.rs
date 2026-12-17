@@ -50,10 +50,10 @@ fn layout_component_inspector_owner_is_current(
     model: &ReadModel,
     workspace: Signal<Workspace>,
     adapter: &SelectionAdapter,
-    lifetime: &inspector::LayoutComponentInspectorLifetime,
+    generation: u64,
     owner: &inspector::LayoutComponentInspectorOwner,
 ) -> bool {
-    if owner.context_generation != lifetime.current_generation() {
+    if owner.context_generation != generation {
         return false;
     }
     let scoped = ScopedOwner::new(owner.scope.clone(), owner.snapshot_token, owner.revision)
@@ -160,7 +160,7 @@ pub fn dispatch_companion_placement_action(
 pub fn dispatch_layout_component_inspector_action(
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
-    lifetime: &inspector::LayoutComponentInspectorLifetime,
+    generation: u64,
     (mut workspace, panels): (Signal<Workspace>, CompactPanelState),
     drafts: ComponentInspectorDrafts,
     action: LayoutComponentInspectorAction,
@@ -173,7 +173,7 @@ pub fn dispatch_layout_component_inspector_action(
         &current,
         workspace,
         adapter,
-        lifetime,
+        generation,
         action_owner,
     ) {
         return;
@@ -194,27 +194,22 @@ pub fn dispatch_layout_component_inspector_action(
     }) {
         return;
     }
-    let mut view = None;
     let (label, resolver) = match action {
         A::SetPosition {
             owner, axis, value, ..
-        } if value.is_finite() => {
-            let (label, draft, failure) = match axis {
-                ComponentPositionAxis::X => ("layout-inspector-x", drafts.x, drafts.x_failure),
-                ComponentPositionAxis::Y => ("layout-inspector-y", drafts.y, drafts.y_failure),
-            };
-            view = Some((draft, failure));
-            (
-                label,
-                edits::position_resolver(
-                    owner.part_id,
-                    owner.selected_part_ids,
-                    owner.scope.board_id,
-                    axis,
-                    value,
-                ),
-            )
-        }
+        } if value.is_finite() => (
+            match axis {
+                ComponentPositionAxis::X => "layout-inspector-x",
+                ComponentPositionAxis::Y => "layout-inspector-y",
+            },
+            edits::position_resolver(
+                owner.part_id,
+                owner.selected_part_ids,
+                owner.scope.board_id,
+                axis,
+                value,
+            ),
+        ),
         A::AssignLayout { owner, layout_id } => {
             let known = layout_id.as_ref().is_none_or(|lid| {
                 snapshot
@@ -236,13 +231,10 @@ pub fn dispatch_layout_component_inspector_action(
                 edits::assign_layout_resolver(owner.part_id, owner.scope.board_id, layout_id),
             )
         }
-        A::SetOutline { owner, outline, .. } => {
-            view = Some((drafts.margin, drafts.margin_failure));
-            (
-                "layout-inspector-outline",
-                edits::outline_resolver(owner.part_id, outline),
-            )
-        }
+        A::SetOutline { owner, outline, .. } => (
+            "layout-inspector-outline",
+            edits::outline_resolver(owner.part_id, outline),
+        ),
         A::SetConstraint {
             owner,
             source_part_id,
@@ -312,15 +304,7 @@ pub fn dispatch_layout_component_inspector_action(
     };
     let result = runtime.commit(label, resolver);
     let mut error = drafts.error;
-    if let Some((mut draft, mut failure)) = view {
-        // Clearing the owner-tagged entry falls back to the freshly
-        // committed accepted value with zero render-time writes.
-        draft.set(None);
-        failure.set(result.err());
-        error.set(None);
-    } else {
-        error.set(result.err());
-    }
+    error.set(result.err());
 }
 
 pub fn part_anchor_value_finite(change: &PartAnchorValueChange) -> bool {

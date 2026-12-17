@@ -200,9 +200,6 @@ pub fn use_existing_half(
             } else {
                 request.matrix_ids.clone()
             };
-            // Validate against the accepted document now so a bad request is explained
-            // inline; the resolver repeats the check against whatever is accepted when the
-            // edit runs.
             let mut id_pool = Vec::with_capacity(selected.len() * 3);
             for _ in 0..selected.len() * 3 {
                 match crate::runtime::new_project_id() {
@@ -213,24 +210,10 @@ pub fn use_existing_half(
                     }
                 }
             }
-            let mut pool = id_pool.iter();
-            let mut id_factory = || {
-                pool.next()
-                    .cloned()
-                    .ok_or_else(|| "Could not allocate a unique layout identity.".to_owned())
-            };
-            if let Err(message) = prepare_existing_half(
-                &snapshot.document,
-                &scope.board_id,
-                &selected,
-                request.axis_x,
-                &mut id_factory,
-            ) {
-                error.set(Some(message));
-                return;
-            }
-            // The edit commits synchronously; handle its outcome inline and close
-            // the setup at once instead of tracking a pending settlement.
+            // The edit commits synchronously against the same accepted snapshot
+            // validated above, so `mirror_existing_half_resolver` is the single
+            // `prepare_existing_half` evaluation; handle its outcome inline and
+            // close the setup at once instead of tracking a pending settlement.
             let owner = request.owner.clone();
             match runtime.commit(
                 "layout-mirror-existing-half",

@@ -35,22 +35,20 @@ pub(super) fn position_fields(
     owner: &LayoutComponentInspectorOwner,
     placement: &ComponentPosition,
     position_unavailable: bool,
-    x_display: &str,
-    y_display: &str,
-    commit: impl FnMut(ComponentPositionAxis, f64) + Copy + 'static,
+    mut error: Signal<Option<String>>,
+    on_action: EventHandler<LayoutComponentInspectorAction>,
 ) -> Element {
     let position = placement.position;
     let field = |axis| {
-        let (id_suffix, label, aria_label, display, fallback) = match axis {
-            ComponentPositionAxis::X => (10, "Position X", "X mm", x_display, position.x),
-            ComponentPositionAxis::Y => (9, "Position Y", "Y mm", y_display, position.y),
+        let (id_suffix, label, aria_label, accepted) = match axis {
+            ComponentPositionAxis::X => (10, "Position X", "X mm", position.x),
+            ComponentPositionAxis::Y => (9, "Position Y", "Y mm", position.y),
         };
-        let value = display.parse::<f64>().unwrap_or(fallback);
         let id = format!(
             "layout-input-{}-{id_suffix}",
             dioxus::core::current_scope_id().0
         );
-        let mut commit = commit;
+        let owner = owner.clone();
         rsx! {
             NumericField {
                 id,
@@ -58,11 +56,18 @@ pub(super) fn position_fields(
                 unit: "mm",
                 draft_owner: format!("{}-{}", owner.context_generation, owner.scope.scope_epoch),
                 aria_label,
-                value,
+                value: accepted,
                 precision: 2,
                 step: Some(0.1),
                 disabled_reason: position_unavailable.then(|| "Position is unavailable".to_owned()),
-                on_commit: move |value| commit(axis, value),
+                on_commit: move |value| {
+                    error.set(None);
+                    on_action.call(LayoutComponentInspectorAction::SetPosition {
+                        owner: owner.clone(),
+                        axis,
+                        value,
+                    });
+                },
             }
         }
     };

@@ -76,9 +76,8 @@ pub(crate) use sections::DiagnosticsSection;
 
 use state::{MechanicalEditStatus, MechanicalState, Source};
 pub use state::{
-    MechanicalGasketSupportRow, MechanicalSettingsEdit, MechanicalSettingsFeedback,
-    MechanicalSettingsFeedbackState, MechanicalSettingsRequest, MechanicalSettingsState,
-    use_mechanical_settings,
+    MechanicalGasketSupportRow, MechanicalSettingsEdit, MechanicalSettingsRequest,
+    MechanicalSettingsState, use_mechanical_settings,
 };
 pub(crate) use state::{MechanicalSceneData, MechanicalSettingsSlot};
 
@@ -103,6 +102,8 @@ use sections::ManufacturingFindings;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use state::SETTINGS_RESOLVES;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+use state::dispatch_request;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use state::plan_patch;
 
 #[component]
@@ -122,7 +123,6 @@ pub(crate) fn MechanicalDiagnosticsPopup(on_show_finding: EventHandler<String>) 
     let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
     let send = Sender {
         identity: identity.into(),
-        sequence: status.request_sequence,
         on_request: status.on_request,
     };
     let unsaved_pcb_holes = scene.assembly.as_ref().is_some_and(|assembly| {
@@ -191,7 +191,6 @@ fn MechanicalSettingsBody(
     let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
     let send = Sender {
         identity: identity.into(),
-        sequence: status.request_sequence,
         on_request: status.on_request,
     };
 

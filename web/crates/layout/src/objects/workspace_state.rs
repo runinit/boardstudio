@@ -45,31 +45,13 @@ pub struct MirroredPairCreated {
     pub right_matrix_id: String,
 }
 
-/// Stable identity of one Component Inspector editing session: the scope, the
-/// selection-lifetime generation, the edited part, and the full selection.
-pub type ComponentInspectorDraftOwner = (Scope, u64, String, Vec<String>);
-
-/// Owner-tagged draft text for one Component Inspector field. The inspector
-/// derives the displayed string purely during render
-/// (`DraftField::display_value`): entries tagged with a stale owner fall back
-/// to the accepted value without any render-time signal write.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ComponentInspectorDraftEntry {
-    pub owner: ComponentInspectorDraftOwner,
-    pub baseline: String,
-    pub text: String,
-}
-
-/// Draft text and field-level validation failures for the Component Inspector.
+/// Validation failure for the Component Inspector. In-progress typing lives
+/// inside each [`NumericField`](boardstudio_web_ui_shared::inspector_fields::NumericField)
+/// draft (owner-tagged via `draft_owner`); only the last commit outcome is
+/// shared here.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ComponentInspectorDrafts {
-    pub x: Signal<Option<ComponentInspectorDraftEntry>>,
-    pub y: Signal<Option<ComponentInspectorDraftEntry>>,
-    pub margin: Signal<Option<ComponentInspectorDraftEntry>>,
     pub error: Signal<Option<String>>,
-    pub x_failure: Signal<Option<String>>,
-    pub y_failure: Signal<Option<String>>,
-    pub margin_failure: Signal<Option<String>>,
 }
 
 /// Active canvas transform tool, its owning context, handle visibility, and splay affect.
@@ -136,13 +118,7 @@ pub fn use_layout_workspace_state(
         },
         pair_created_selection: use_signal(|| None),
         component_inspector: ComponentInspectorDrafts {
-            x: use_signal(|| None),
-            y: use_signal(|| None),
-            margin: use_signal(|| None),
             error: use_signal(|| None),
-            x_failure: use_signal(|| None),
-            y_failure: use_signal(|| None),
-            margin_failure: use_signal(|| None),
         },
         companion_placement_error: use_signal(|| None),
         selected_reference: use_signal(|| None),
