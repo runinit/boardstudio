@@ -30,6 +30,52 @@ fn closure_at(mount: &Mount, at: Vec2) -> PlacementItem {
     })
 }
 
+/// Evaluator for `instance` wired to its mirror partner and partner snapshot.
+fn mirrored_evaluator(
+    document: &ProjectDoc,
+    instance: &str,
+    snapshot: LiveClearanceSnapshot,
+    effective: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    partner_snapshot: LiveClearanceSnapshot,
+) -> PlacementEvaluator {
+    let mirror = MirrorPartner::for_instance(document, instance).expect("mirror partner");
+    PlacementEvaluator::from_snapshot(snapshot, effective, config)
+        .with_mirror(Some(mirror))
+        .with_mirror_snapshot(Some(partner_snapshot))
+}
+
+/// Gasket architecture with poron-default compression and default tuning/pad.
+fn gasket_arch(
+    style: GasketStyle,
+    carrier: GasketCarrier,
+    plate_mode: PlateMode,
+    closure: CaseClosureSpec,
+) -> EnclosureArchitecture {
+    EnclosureArchitecture::Gasket {
+        style,
+        carrier,
+        plate_mode,
+        compression: GasketCompressionSpec::poron_default(),
+        closure,
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: None,
+    }
+}
+
+/// Applies each edit in order, expecting every one to land.
+fn apply_each(
+    doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
+    edits: &[MechanicalEdit],
+    context: &str,
+) {
+    for edit in edits {
+        crate::mechanical::edit::apply(doc, board_contours, edit).expect(context);
+    }
+}
+
 // Deliverable 1: full-size geometry descriptors.
 
 #[test]
@@ -216,16 +262,12 @@ fn tadpole_geometry_asymmetric_mirror_and_lowering() {
 #[test]
 fn compiled_tadpole_pins_match_the_preview_with_zero_drift() {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
-    document.mechanical.as_mut().expect("config").architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::Tadpole,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    document.mechanical.as_mut().expect("config").architecture = gasket_arch(
+        GasketStyle::Tadpole,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let inputs = inputs_for(&document, &contours);
@@ -1072,16 +1114,12 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
     // placed; an off-track position blocks with an actionable reason instead of
     // being silently dropped from the case.
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
-    document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    document.mechanical.as_mut().unwrap().architecture = gasket_arch(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     let place_at = |at: Vec2| {
         let mut placed = document.clone();
         let closures = assembly
@@ -1825,16 +1863,12 @@ fn o_ring_magnetic_rail_ignores_nominal_gasket_support_footprints() {
     // Also verify end-to-end against a compiled O-ring + MagneticRails assembly.
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config_mut = document.mechanical.as_mut().unwrap();
-    config_mut.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::ORing,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plateless,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    config_mut.architecture = gasket_arch(
+        GasketStyle::ORing,
+        GasketCarrier::Pcb,
+        PlateMode::Plateless,
+        CaseClosureSpec::default_magnetic_rails(),
+    );
     let config = document.mechanical.clone().unwrap();
     let resolved = crate::mechanical::resolve(&document, &contours);
     assert!(!resolved.generation_blocked, "{:?}", resolved.diagnostics);
@@ -2126,16 +2160,12 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
     // Compiled O-ring gasket + port opening fixture exercises actual O-ring groove + fill_rail_run.
     let (mut o_ring_doc, o_ring_contours) = crate::test_support::rectangle_gasket_fixture();
     let o_ring_cfg = o_ring_doc.mechanical.as_mut().unwrap();
-    o_ring_cfg.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::ORing,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plateless,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: rail_spec(SQUARE_BAR),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    o_ring_cfg.architecture = gasket_arch(
+        GasketStyle::ORing,
+        GasketCarrier::Pcb,
+        PlateMode::Plateless,
+        rail_spec(SQUARE_BAR),
+    );
     let o_ring_resolved = crate::mechanical::resolve(&o_ring_doc, &o_ring_contours);
     assert!(
         !o_ring_resolved.generation_blocked,
@@ -3213,8 +3243,6 @@ fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
     let mapping = pose(130.0, 0.0, 0.0);
     doc.hardware = Some(valid_pair_hardware(&left_cfg, &right_cfg, mapping, vec![]));
     features::validate(&doc).expect("valid asymmetric battery split fixture");
-    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
-    let right_mirror = MirrorPartner::for_instance(&doc, "right").expect("right mirror");
     let mut right_doc = switch_under_doc(right_cfg.clone());
     right_doc.parts.clear();
     let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
@@ -3226,12 +3254,16 @@ fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
         (-9.0, -7.8),
     ));
 
-    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap.clone(), &left_doc, &left_cfg)
-        .with_mirror(Some(left_mirror))
-        .with_mirror_snapshot(Some(right_snap.clone()));
-    let mut ev_right = PlacementEvaluator::from_snapshot(right_snap, &right_doc, &right_cfg)
-        .with_mirror(Some(right_mirror))
-        .with_mirror_snapshot(Some(left_snap));
+    let mut ev_left = mirrored_evaluator(
+        &doc,
+        "left",
+        left_snap.clone(),
+        &left_doc,
+        &left_cfg,
+        right_snap.clone(),
+    );
+    let mut ev_right =
+        mirrored_evaluator(&doc, "right", right_snap, &right_doc, &right_cfg, left_snap);
 
     let left_draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
     let left_eval = evaluate_battery(&mut ev_left, &left_draft);
@@ -3557,7 +3589,6 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
         vec![shared_feature],
     ));
     features::validate(&doc).expect("valid split mount pair fixture");
-    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
     let right_doc = switch_under_doc(right_cfg.clone());
     let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
     let right_floor = right_assembly
@@ -3575,9 +3606,7 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
     );
     let right_snap = snapshot_for(&right_doc, &contours, &right_assembly);
 
-    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
-        .with_mirror(Some(left_mirror))
-        .with_mirror_snapshot(Some(right_snap));
+    let mut ev_left = mirrored_evaluator(&doc, "left", left_snap, &left_doc, &left_cfg, right_snap);
     let mut draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
     let moved_mount = PlacementItem::Mount {
         mount: Mount {
@@ -3744,7 +3773,6 @@ fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
         vec![],
     ));
     features::validate(&doc).expect("valid mirrored magnet pair fixture");
-    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
     let right_doc = switch_under_doc(right_cfg.clone());
     let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
     assert!(
@@ -3754,9 +3782,7 @@ fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
     );
     let right_snap = snapshot_for(&right_doc, &contours, &right_assembly);
 
-    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
-        .with_mirror(Some(left_mirror))
-        .with_mirror_snapshot(Some(right_snap));
+    let mut ev_left = mirrored_evaluator(&doc, "left", left_snap, &left_doc, &left_cfg, right_snap);
     let mut draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
     let mut moved_closure = left_assembly
         .suggested_mounts
@@ -3809,10 +3835,6 @@ fn compiled_closure_boss_span(assembly: &MechanicalAssembly, mount_id: &str) -> 
 #[test]
 fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
-    let board_contours = [BoardContours {
-        board_id: "board".into(),
-        contours: contours.clone(),
-    }];
     let flush_cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     let deeper_pose = (v(80.0, 35.0), 0.0);
 
@@ -3856,10 +3878,8 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         "battery-only edit must not materialize SetClosureMounts: {battery_only_edits:?}"
     );
     let mut battery_only_doc = unauthored_doc.clone();
-    for edit in &battery_only_edits {
-        crate::mechanical::edit::apply(&mut battery_only_doc, &board_contours, edit)
-            .expect("apply battery-only edit");
-    }
+    apply_edits(&mut battery_only_doc, &contours, &battery_only_edits)
+        .expect("apply battery-only edit");
     assert!(
         battery_only_doc
             .mechanical
@@ -3886,10 +3906,8 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
             deeper_ev.candidate_floor_z(&restore_draft),
         )
         .expect("restore shallower battery edits");
-    for edit in &restore_edits {
-        crate::mechanical::edit::apply(&mut battery_only_doc, &board_contours, edit)
-            .expect("apply shallow battery restore edit");
-    }
+    apply_edits(&mut battery_only_doc, &contours, &restore_edits)
+        .expect("apply shallow battery restore edit");
     assert!(
         battery_only_doc
             .mechanical
@@ -3929,10 +3947,7 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         )
         .expect("combined edits");
     let mut next_doc = unauthored_doc.clone();
-    for edit in &combined_edits {
-        crate::mechanical::edit::apply(&mut next_doc, &board_contours, edit)
-            .expect("apply combined edit");
-    }
+    apply_edits(&mut next_doc, &contours, &combined_edits).expect("apply combined edit");
     let next_cfg = next_doc.mechanical.as_ref().unwrap();
     let persisted_closure = next_cfg
         .effective_closure_mounts()
@@ -3988,10 +4003,7 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         )
         .expect("authored combined edits");
     let mut authored_next = authored_doc.clone();
-    for edit in &authored_edits {
-        crate::mechanical::edit::apply(&mut authored_next, &board_contours, edit)
-            .expect("apply authored edit");
-    }
+    apply_edits(&mut authored_next, &contours, &authored_edits).expect("apply authored edit");
     let saved_custom = authored_next
         .mechanical
         .as_ref()
@@ -4086,11 +4098,14 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     let (eff_left_a, cfg_left_a, asm_left_a, snap_left_a) = build_half_state(&doc_a, &left_target);
     let (_, _, _, snap_right_a) = build_half_state(&doc_a, &right_target);
     let floor_right_a = snap_right_a.accepted_floor_z().expect("right floor");
-    let left_mirror_a = MirrorPartner::for_instance(&doc_a, "left").expect("left mirror");
-
-    let mut ev_left_a = PlacementEvaluator::from_snapshot(snap_left_a, &eff_left_a, &cfg_left_a)
-        .with_mirror(Some(left_mirror_a))
-        .with_mirror_snapshot(Some(snap_right_a));
+    let mut ev_left_a = mirrored_evaluator(
+        &doc_a,
+        "left",
+        snap_left_a,
+        &eff_left_a,
+        &cfg_left_a,
+        snap_right_a,
+    );
     let base_a = PlacementDraft::from_resolved(&cfg_left_a, &asm_left_a);
 
     // 1. Battery-only move on an asymmetric split keeps closure_mounts: None on both halves
@@ -4133,10 +4148,12 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
         )
         .expect("battery-only edits");
     let mut doc_bat_only = doc_a.clone();
-    for edit in &bat_only_edits {
-        crate::mechanical::edit::apply(&mut doc_bat_only, &board_contours, edit)
-            .expect("apply split battery-only edit");
-    }
+    apply_each(
+        &mut doc_bat_only,
+        &board_contours,
+        &bat_only_edits,
+        "apply split battery-only edit",
+    );
     for inst_id in ["left", "right"] {
         let inst = doc_bat_only
             .hardware
@@ -4199,10 +4216,12 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
         )
         .expect("combined edits");
     let mut doc_a_applied = doc_a.clone();
-    for edit in &edits_a {
-        crate::mechanical::edit::apply(&mut doc_a_applied, &board_contours, edit)
-            .expect("apply combined edit on clone");
-    }
+    apply_each(
+        &mut doc_a_applied,
+        &board_contours,
+        &edits_a,
+        "apply combined edit on clone",
+    );
     let (_, _, resolved_left_a, _) = build_half_state(&doc_a_applied, &left_target);
     let (_, _, resolved_right_a, _) = build_half_state(&doc_a_applied, &right_target);
     let compiled_left_a = compiled_closure_boss_span(&resolved_left_a, &moved_closure_a.id);
@@ -4226,10 +4245,14 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     let floor_left_b = snap_left_b.accepted_floor_z().expect("left shallow floor");
     let floor_right_b = snap_right_b.accepted_floor_z().expect("right deeper floor");
     assert!(floor_right_b < floor_left_b - 1.0);
-    let left_mirror_b = MirrorPartner::for_instance(&doc_b, "left").expect("left mirror B");
-    let mut ev_left_b = PlacementEvaluator::from_snapshot(snap_left_b, &eff_left_b, &cfg_left_b)
-        .with_mirror(Some(left_mirror_b))
-        .with_mirror_snapshot(Some(snap_right_b));
+    let mut ev_left_b = mirrored_evaluator(
+        &doc_b,
+        "left",
+        snap_left_b,
+        &eff_left_b,
+        &cfg_left_b,
+        snap_right_b,
+    );
     let mut draft_b = PlacementDraft::from_resolved(&cfg_left_b, &asm_left_b);
     let mut moved_closure_b = asm_left_b.suggested_mounts[0].mount.clone();
     moved_closure_b.at = v(moved_closure_b.at.x + 1.0, moved_closure_b.at.y);
@@ -4262,10 +4285,14 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
         split_pair_rigid_fixture(left_equal_deeper, right_deeper_cell, 10.0, vec![], vec![]);
     let (eff_left_c, cfg_left_c, asm_left_c, snap_left_c) = build_half_state(&doc_c, &left_target);
     let (_, _, _, snap_right_c) = build_half_state(&doc_c, &right_target);
-    let left_mirror_c = MirrorPartner::for_instance(&doc_c, "left").expect("left mirror C");
-    let mut ev_left_c = PlacementEvaluator::from_snapshot(snap_left_c, &eff_left_c, &cfg_left_c)
-        .with_mirror(Some(left_mirror_c))
-        .with_mirror_snapshot(Some(snap_right_c));
+    let mut ev_left_c = mirrored_evaluator(
+        &doc_c,
+        "left",
+        snap_left_c,
+        &eff_left_c,
+        &cfg_left_c,
+        snap_right_c,
+    );
     let base_c = PlacementDraft::from_resolved(&cfg_left_c, &asm_left_c);
     let mut draft_c = base_c.clone();
     let mut moved_closure_c = asm_left_c.suggested_mounts[0].mount.clone();
@@ -4290,10 +4317,12 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
         .changes_since(&base_c)
         .commit_edits(&left_target, Some(&mounting_hole_template()), Some(floor_c))
         .expect("equal-floor edits");
-    for edit in &edits_c {
-        crate::mechanical::edit::apply(&mut doc_c, &board_contours, edit)
-            .expect("apply equal-floor edit");
-    }
+    apply_each(
+        &mut doc_c,
+        &board_contours,
+        &edits_c,
+        "apply equal-floor edit",
+    );
     let (_, _, resolved_left_c, _) = build_half_state(&doc_c, &left_target);
     let (_, _, resolved_right_c, _) = build_half_state(&doc_c, &right_target);
     let compiled_left_c = compiled_closure_boss_span(&resolved_left_c, &moved_closure_c.id);
@@ -4447,16 +4476,12 @@ fn closure_boss_preview_matches_compiled_joints_across_architectures() {
 
     // 3. Gasket (Screws) architecture closure span parity.
     let mut gk_cfg = rigid_configuration("board");
-    gk_cfg.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    gk_cfg.architecture = gasket_arch(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Pcb,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     gk_cfg.closure_mounts = None;
     gk_cfg.battery = Some(flush_cell);
     let gk_doc = switch_under_doc(gk_cfg.clone());
@@ -4528,10 +4553,12 @@ fn suspension_plus_deeper_battery_edit_does_not_initialize_unauthored_closures()
         e.change,
         MechanicalChange::Mount(MountChange::SetClosureMounts(_))
     )));
-    for edit in &edits {
-        crate::mechanical::edit::apply(&mut doc, &board_contours, edit)
-            .expect("apply suspension + deeper battery edit");
-    }
+    apply_each(
+        &mut doc,
+        &board_contours,
+        &edits,
+        "apply suspension + deeper battery edit",
+    );
 
     let hw = doc.hardware.as_ref().unwrap();
     for inst in &hw.instances {
@@ -5613,11 +5640,9 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
         vec![shared_feature],
     ));
     features::validate(&pair_doc).expect("valid split CNC pair fixture");
-    let left_mirror = MirrorPartner::for_instance(&pair_doc, "left").expect("left mirror");
-
-    let mut ev_pair = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
-        .with_mirror(Some(left_mirror))
-        .with_mirror_snapshot(Some(right_snap));
+    let mut ev_pair = mirrored_evaluator(
+        &pair_doc, "left", left_snap, &left_doc, &left_cfg, right_snap,
+    );
     let mut pair_draft = PlacementDraft::from_resolved(&left_cfg, &left_asm);
     // Moving left mount to (100, 43.7) projects across x -> 150 - x to right (50, 43.7),
     // inside right's CNC pocket annulus.
@@ -5699,10 +5724,7 @@ fn mirrored_snapshots_carry_the_structural_split_on_both_halves() {
         pose(150.0, 0.0, 0.0),
         Vec::new(),
     ));
-    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
-    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
-        .with_mirror(Some(left_mirror))
-        .with_mirror_snapshot(Some(right_snap));
+    let mut ev_left = mirrored_evaluator(&doc, "left", left_snap, &left_doc, &left_cfg, right_snap);
     let mut draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
     let item = PlacementItem::Mount {
         mount: wall_mount,

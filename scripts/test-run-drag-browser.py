@@ -796,6 +796,14 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(toggled.set_toggle_field("Seam gasket", True), {"revision": 11})
         self.assertEqual(clicks, ["Seam gasket"])
 
+        # The battery envelope toggle delegates to the shared openings/toggle helpers.
+        battery = drag.Smoke(Mock())
+        battery.open_openings_section = Mock()
+        battery.set_toggle_field = Mock()
+        battery._toggle_battery_envelope(True)
+        battery.open_openings_section.assert_called_once_with()
+        battery.set_toggle_field.assert_called_once_with("Include a battery envelope", True)
+
     def test_choice_kv_and_select_helpers_use_stable_contracts(self):
         smoke = drag.Smoke(Mock())
         smoke.evaluate = Mock(return_value="Overlapping")

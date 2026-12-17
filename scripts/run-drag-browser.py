@@ -612,9 +612,7 @@ class Smoke:
 
     def collision(self):
         self.prepare_collision()
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
+        self.wait_exact_case_ready()
         self.open_case_build_menu()
         self.button("Check collisions")
         layout = wait_for(lambda: self.evaluate(f"""(() => {{
@@ -859,6 +857,27 @@ class Smoke:
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))""")
 
+    def wait_exact_case_ready(self, label="exact Case geometry", timeout=120):
+        return wait_for(lambda: self.exact_geometry_ready(), label, timeout)
+
+    def _set_native_input(self, resolve_js, *args, blur=True):
+        """Set an input resolved by `resolve_js` through the native value setter.
+
+        `*args` forwards to the evaluate call; the value is the last argument,
+        so callers keep their `(script, key, value)` shape.
+        """
+        self.evaluate(f"""(() => {{
+            const input = {resolve_js};
+            if (!input) throw new Error('missing input ' + arguments[0]);
+            input.scrollIntoView({{block: 'nearest', inline: 'nearest'}});
+            input.focus();
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(input, arguments[arguments.length - 1]);
+            input.dispatchEvent(new Event('input', {{bubbles: true}}));
+            input.dispatchEvent(new Event('change', {{bubbles: true}}));
+            {'input.blur();' if blur else ''}
+        }})()""", *args)
+
     def suggested_mount_points(self):
         """Engine-rendered Position X/Y pairs, if the settings show any.
 
@@ -894,20 +913,11 @@ class Smoke:
         return points
 
     def set_dimension(self, label, value):
-        self.evaluate("""(() => {
-            const [label, val] = arguments;
-            const input = [...document.querySelectorAll('input')]
-                .find(el => el.getAttribute('aria-label') === label
-                    || el.closest('label')?.textContent?.includes(label));
-            if (!input) throw new Error('missing input ' + label);
-            input.scrollIntoView({block: 'nearest', inline: 'nearest'});
-            input.focus();
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-            setter.call(input, val);
-            input.dispatchEvent(new Event('input', {bubbles: true}));
-            input.dispatchEvent(new Event('change', {bubbles: true}));
-            input.blur();
-        })()""", label, value)
+        self._set_native_input(
+            """[...document.querySelectorAll('input')]
+                .find(el => el.getAttribute('aria-label') === arguments[0]
+                    || el.closest('label')?.textContent?.includes(arguments[0]))""",
+            label, value)
 
     def place_mount_validated(self, added_doc, mount_id, candidates):
         """Move a fresh mount through candidates until the plate accepts one.
@@ -989,9 +999,7 @@ class Smoke:
         self.open_case_build_menu()
         self.button("Update preview")
         self.close_case_build_menu()
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
+        self.wait_exact_case_ready()
 
     def prepare_rigid_mount_fixture(self):
         """Ensure Rigid mount style and add one validated suspension mount fixture."""
@@ -999,19 +1007,13 @@ class Smoke:
         # Dragging a gasket selects it in the inspector; return to Assembly
         # settings so Architecture controls are visible, then switch to Rigid so
         # draggable mount handles exist on the 2x2 Choc fixture.
-        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                .some(el => el.textContent.trim() === 'Assembly settings'
-                    && el.getClientRects().length && !el.disabled)"""):
-            self.button("Assembly settings")
+        self.open_construction_settings()
         if mechanical_mounts(before_preset) != ["rigid"]:
             self.select_option("Mounting style", "Rigid")
             rigid_doc = wait_for(lambda: (project if (project := self.persisted_after(before_preset["revision"]))
                                           and mechanical_mounts(project) == ["rigid"] else None),
                                  "rigid mount save", 60)
-            wait_for(lambda: self.evaluate(
-                """[...document.querySelectorAll('[role="status"]')].some(el =>
-                    el.textContent.includes('Exact case geometry ready.'))"""),
-                "exact geometry for Rigid mount", 120)
+            self.wait_exact_case_ready("exact geometry for Rigid mount")
         else:
             rigid_doc = before_preset
         # Expand "Openings, battery & hardware", add a Rigid suspension mount, and place
@@ -1158,10 +1160,7 @@ class Smoke:
                 f"gasket live drag Apply did not land as a single revision: {before['revision']} -> {after['revision']}")
         # Wait for exact geometry to land, then verify bounded post-release
         # handoff (instant draft + async PCB/keycap settle + exact CAD).
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry after gasket save", 120)
+        self.wait_exact_case_ready("exact geometry after gasket save")
         scenes = self.case_live_state()["scenes"]
         require(1 <= scenes <= 4, f"expected bounded handoff setScene calls, got {scenes}")
         before_anchors, after_anchors = gasket_anchors(before), gasket_anchors(after)
@@ -1175,10 +1174,7 @@ class Smoke:
                 "gasket live drag Undo changed saved content")
 
         # --- Mount drag toward wall/MCU: amber/red live, release still saves.
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry after gasket Undo", 120)
+        self.wait_exact_case_ready("exact geometry after gasket Undo")
         mount_id = self.prepare_rigid_mount_fixture()
         self.button("Edit mounts")
         wait_for(lambda: self.evaluate(
@@ -1213,10 +1209,7 @@ class Smoke:
             self.click('[data-testid="placement-apply"]')
             after = wait_for(lambda: self.persisted_after(before["revision"]),
                              "mount placement Apply durable revision", 60)
-            wait_for(lambda: self.evaluate(
-                """[...document.querySelectorAll('[role="status"]')].some(el =>
-                    el.textContent.includes('Exact case geometry ready.'))"""),
-                "exact geometry after mount save", 120)
+            self.wait_exact_case_ready("exact geometry after mount save")
             print("PASS Case live mount highlight and placement Apply", flush=True)
             self.undo()
             undone = wait_for(lambda: self.persisted_after(after["revision"]), "mount drag durable Undo", 60)
@@ -1229,10 +1222,7 @@ class Smoke:
             print("PASS Case live mount highlight blocked Apply and Cancel preserved doc", flush=True)
 
         # --- Esc cancel: no revision, no setScene, highlights cleared.
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry after Undo", 120)
+        self.wait_exact_case_ready("exact geometry after Undo")
         self.placement_open()
         handle = self.case_handle_point(("gasket-handle:", "case-mount:"))
         require(handle is not None, "no Case handle available for the cancel check")
@@ -1293,19 +1283,12 @@ class Smoke:
     def set_testid_value(self, selector, value):
         """Set a `data-testid` numeric input (or wrapper containing one) through
         the native setter so change handlers observe the edit."""
-        self.evaluate("""(() => {
-            const [selector, val] = arguments;
-            const root = document.querySelector(selector);
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            if (!input) throw new Error('missing input ' + selector);
-            input.scrollIntoView({block: 'nearest', inline: 'nearest'});
-            input.focus();
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-            setter.call(input, val);
-            input.dispatchEvent(new Event('input', {bubbles: true}));
-            input.dispatchEvent(new Event('change', {bubbles: true}));
-            input.blur();
-        })()""", selector, str(value))
+        self._set_native_input(
+            """(() => {
+                const root = document.querySelector(arguments[0]);
+                return root && (root.matches('input') ? root : root.querySelector('input'));
+            })()""",
+            selector, str(value))
         wait_for(lambda: self.evaluate("""(() => {
             const [selector, expected] = arguments;
             const root = document.querySelector(selector);
@@ -1368,10 +1351,7 @@ class Smoke:
         if self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"):
             self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
             self.placement_close_panel()
-        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                .some(el => el.textContent.trim() === 'Assembly settings'
-                    && el.getClientRects().length && !el.disabled)"""):
-            self.button("Assembly settings")
+        self.open_construction_settings()
         dimensions = 'details[aria-label="Dimensions & clearances"]'
         if not self.evaluate("document.querySelector(arguments[0])?.open", dimensions):
             self.click(dimensions + " > summary")
@@ -1673,44 +1653,8 @@ class Smoke:
         print("PASS Case magnetic Escape restore", flush=True)
 
     def _toggle_battery_envelope(self, expected_enabled):
-        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                .some(el => el.textContent.trim() === 'Assembly settings'
-                    && el.getClientRects().length && !el.disabled)"""):
-            self.button("Assembly settings")
-        self.evaluate("""(() => {
-            const details = document.querySelector('details[aria-label="Openings, battery & hardware"]');
-            if (details && !details.open) {
-                details.querySelector('summary')?.click();
-            }
-        })()""")
-        state_js = """(() => {
-            const labels = [...document.querySelectorAll('label')];
-            const lbl = labels.find(el => (el.textContent || '').includes('Include a battery envelope'));
-            if (!lbl) return null;
-            const ctrl = (lbl.htmlFor && document.getElementById(lbl.htmlFor))
-                || lbl.closest('div')?.querySelector('[role="checkbox"],input[type="checkbox"]');
-            if (!ctrl) return null;
-            return ctrl.matches('input[type="checkbox"]')
-                ? String(Boolean(ctrl.checked))
-                : ctrl.getAttribute('aria-checked');
-        })()"""
-        expected = str(expected_enabled).lower()
-        current = wait_for(lambda: self.evaluate(state_js), "battery envelope toggle state", 20)
-        if current != expected:
-            before = self.project()
-            self.evaluate("""(() => {
-                const labels = [...document.querySelectorAll('label')];
-                const lbl = labels.find(el => (el.textContent || '').includes('Include a battery envelope'));
-                const ctrl = lbl && ((lbl.htmlFor && document.getElementById(lbl.htmlFor))
-                    || lbl.closest('div')?.querySelector('[role="checkbox"],input[type="checkbox"]'));
-                if (!ctrl) throw new Error('missing Include a battery envelope control');
-                ctrl.scrollIntoView({block: 'nearest', inline: 'nearest'});
-                ctrl.click();
-            })()""")
-            wait_for(lambda: self.persisted_after(before["revision"]),
-                     f"battery envelope enabled={expected}", 60)
-            wait_for(lambda: self.evaluate(state_js) == expected,
-                     f"battery toggle aria state={expected}", 15)
+        self.open_openings_section()
+        self.set_toggle_field("Include a battery envelope", expected_enabled)
 
     def case_battery_tour(self):
         """Exercise battery placement search preview, height-map overlay, and vertical section."""
@@ -2034,18 +1978,12 @@ class Smoke:
     def set_text_value(self, selector, value):
         """Set a text/search input through the native setter so Dioxus change
         handlers observe the edit, then wait for the exact value."""
-        self.evaluate("""(() => {
-            const [selector, val] = arguments;
-            const root = document.querySelector(selector);
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            if (!input) throw new Error('missing input ' + selector);
-            input.scrollIntoView({block: 'nearest', inline: 'nearest'});
-            input.focus();
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-            setter.call(input, val);
-            input.dispatchEvent(new Event('input', {bubbles: true}));
-            input.dispatchEvent(new Event('change', {bubbles: true}));
-        })()""", selector, value)
+        self._set_native_input(
+            """(() => {
+                const root = document.querySelector(arguments[0]);
+                return root && (root.matches('input') ? root : root.querySelector('input'));
+            })()""",
+            selector, value, blur=False)
         wait_for(lambda: self.evaluate("""(() => {
             const [selector, expected] = arguments;
             const root = document.querySelector(selector);
@@ -2622,10 +2560,7 @@ class Smoke:
         # draft base goes stale, Apply is blocked, and the banner shows.
         self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
         self.placement_close_panel()
-        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                .some(el => el.textContent.trim() === 'Assembly settings'
-                    && el.getClientRects().length && !el.disabled)"""):
-            self.button("Assembly settings")
+        self.open_construction_settings()
         before_construction = self.project()["revision"]
         if mechanical_mounts(tour_before) == ["gasket"]:
             self.select_option("Mounting style", "Rigid")
@@ -2642,10 +2577,7 @@ class Smoke:
             })()""")
         wait_for(lambda: self.persisted_after(before_construction),
                  "construction change save", 60)
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry after construction change", 120)
+        self.wait_exact_case_ready("exact geometry after construction change")
         self.placement_open()
         self.undo()
         wait_for(lambda: self.evaluate("document.querySelector(arguments[0])",
@@ -2702,10 +2634,7 @@ class Smoke:
                                "placement Apply durable revision", 60)
             require(applied["revision"] == apply_base["revision"] + 1,
                     "placement Apply did not land as a single revision")
-            wait_for(lambda: self.evaluate(
-                """[...document.querySelectorAll('[role="status"]')].some(el =>
-                    el.textContent.includes('Exact case geometry ready.'))"""),
-                "exact geometry after placement Apply", 120)
+            self.wait_exact_case_ready("exact geometry after placement Apply")
             print("PASS Case placement single-revision Apply", flush=True)
             self.undo()
             undone = wait_for(lambda: self.persisted_after(applied["revision"]),
@@ -3040,10 +2969,7 @@ def run(suite, site):
                 # Switch back to Gasket so `case_placement_tour` also verifies unblocked
                 # single-revision Apply + single-Undo revert in the combined `--suite all` run.
                 if mechanical_mounts(smoke.project()) != ["gasket"]:
-                    if smoke.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                            .some(el => el.textContent.trim() === 'Assembly settings'
-                                && el.getClientRects().length && !el.disabled)"""):
-                        smoke.button("Assembly settings")
+                    smoke.open_construction_settings()
                     before_gasket = smoke.project()
                     smoke.select_option("Mounting style", "Gasket")
                     wait_for(lambda: (project if (project := smoke.persisted_after(before_gasket["revision"]))

@@ -3,8 +3,9 @@ use boardstudio_cad::{
     import_step, mesh_profile, mesh_profile_for_analysis, mesh_profile_for_export,
     qualification::prepare_vendor_analysis,
     test_support::{
-        exact_rect, exact_rounded_rect, extrude_polygon as extrude, rectangle_bounds as rectangle,
-        stadium_ring, subtract_cylinder, subtract_prism, union_cylinder,
+        exact_rect, exact_rounded_rect, extrude_holed, extrude_polygon as extrude, ops_case,
+        rectangle_bounds as rectangle, stadium_ring, step_rabbet, subtract_cylinder,
+        subtract_prism, union_cylinder, union_prism,
     },
 };
 use boardstudio_contracts::{
@@ -281,14 +282,13 @@ fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
     let mut ops = tray(&rectangle(0., 0., 30., 26.), &[], vec![]);
     ops.extend([
         subtract_prism("gasket", rounded(0.125, 0.125, 29.875, 25.875), 5., 6.),
-        BodyOp::UnionPrism {
-            id: "gasket:island".into(),
-            ring: rounded(4.125, 4.125, 25.875, 21.875),
-            z_min: 5.,
-            z_max: 6.,
-            allow_exterior: false,
-            semantic: None,
-        },
+        union_prism(
+            "gasket:island",
+            rounded(4.125, 4.125, 25.875, 21.875),
+            5.,
+            6.,
+            false,
+        ),
         subtract_prism("cavity", rounded(6., 6., 24., 20.), 2., 6.),
         union_cylinder("boss", 14., 12., 2., 2., 4.),
         subtract_cylinder("boss-hole", 14., 12., 0.5, 0., 6.),
@@ -630,23 +630,22 @@ fn planar_multi_ring_step_round_trips_and_qualifies() {
     }
 }
 
-fn ops_body_ir(
-    id: &str,
-    role: boardstudio_contracts::BodyRole,
-    ops: Vec<BodyOp>,
-) -> PreparedCaseIR {
-    PreparedCaseIR {
-        revision: 1,
-        body: boardstudio_contracts::CaseBody {
-            id: id.into(),
-            name: id.into(),
-            board_id: "board".into(),
-            role,
-            ops,
-            ..boardstudio_contracts::CaseBody::default()
-        },
-        regions: Vec::new(),
+fn ops_body_ir(id: &str, role: BodyRole, ops: Vec<BodyOp>) -> PreparedCaseIR {
+    let mut input = ops_case(ops, false);
+    input.body.id = id.into();
+    input.body.name = id.into();
+    input.body.role = role;
+    input
+}
+
+/// Attaches `semantic` to a subtractive op built by a `test_support` helper.
+fn with_semantic(mut op: BodyOp, semantic: FeatureSemantic) -> BodyOp {
+    match &mut op {
+        BodyOp::SubtractPrism { semantic: s, .. }
+        | BodyOp::SubtractCylinder { semantic: s, .. } => *s = Some(semantic),
+        _ => unreachable!(),
     }
+    op
 }
 
 fn assert_watertight_stl_and_step(
@@ -712,57 +711,22 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
 
     let bottom_shell = || {
         vec![
-            BodyOp::Extrude {
-                id: "bottom-stock:0".into(),
-                outer: outer.clone(),
-                holes: vec![],
-                z_min: -5.6,
-                z_max: 4.7,
-                semantic: None,
-            },
-            BodyOp::SubtractPrism {
-                id: "cavity:0".into(),
-                ring: cavity.clone(),
-                z_min: -3.6,
-                z_max: 4.7,
-                semantic: None,
-            },
-            BodyOp::StepRabbet {
-                id: "alignment-lip:0".into(),
-                ring: outer.clone(),
-                z_min: 1.7,
-                z_max: 4.7,
-                inset: 1.0,
-                semantic: None,
-            },
+            extrude_holed("bottom-stock:0", outer.clone(), vec![], -5.6, 4.7),
+            subtract_prism("cavity:0", cavity.clone(), -3.6, 4.7),
+            step_rabbet("alignment-lip:0", outer.clone(), 1.7, 4.7, 1.0),
         ]
     };
     let top_shell = || {
         vec![
-            BodyOp::Extrude {
-                id: "top-stock:0".into(),
-                outer: outer.clone(),
-                holes: vec![window.clone()],
-                z_min: 1.7,
-                z_max: 8.5,
-                semantic: None,
-            },
-            BodyOp::StepRabbet {
-                id: "alignment-rabbet:0".into(),
-                ring: rabbet_outer.clone(),
-                z_min: 1.7,
-                z_max: 4.85,
-                inset: -1.2,
-                semantic: None,
-            },
-            BodyOp::Extrude {
-                id: "alignment-interior:0:0".into(),
-                outer: interior_outer.clone(),
-                holes: vec![window.clone()],
-                z_min: 1.7,
-                z_max: 4.85,
-                semantic: None,
-            },
+            extrude_holed("top-stock:0", outer.clone(), vec![window.clone()], 1.7, 8.5),
+            step_rabbet("alignment-rabbet:0", rabbet_outer.clone(), 1.7, 4.85, -1.2),
+            extrude_holed(
+                "alignment-interior:0:0",
+                interior_outer.clone(),
+                vec![window.clone()],
+                1.7,
+                4.85,
+            ),
         ]
     };
 
@@ -770,21 +734,22 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
     for (label, rounded, expected_cylinders) in [("bar-square", false, 0), ("bar-rounded", true, 2)]
     {
         let mut b_ops = bottom_shell();
-        b_ops.push(BodyOp::UnionPrism {
-            id: "magnet-rail-land:0".into(),
-            ring: rail_land.clone(),
-            z_min: -3.6,
-            z_max: 1.7,
-            allow_exterior: false,
-            semantic: None,
-        });
-        b_ops.push(BodyOp::SubtractPrism {
-            id: "magnet-rail-lower:0".into(),
-            ring: stadium_ring(60., 6.1, 40., 3.2, rounded),
-            z_min: -0.4,
-            z_max: 1.7,
-            semantic: Some(FeatureSemantic::MagnetRail),
-        });
+        b_ops.push(union_prism(
+            "magnet-rail-land:0",
+            rail_land.clone(),
+            -3.6,
+            1.7,
+            false,
+        ));
+        b_ops.push(with_semantic(
+            subtract_prism(
+                "magnet-rail-lower:0",
+                stadium_ring(60., 6.1, 40., 3.2, rounded),
+                -0.4,
+                1.7,
+            ),
+            FeatureSemantic::MagnetRail,
+        ));
         assert_watertight_stl_and_step(
             &ops_body_ir("bottom", boardstudio_contracts::BodyRole::BottomCase, b_ops),
             expected_cylinders,
@@ -792,13 +757,15 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
         );
 
         let mut t_ops = top_shell();
-        t_ops.push(BodyOp::SubtractPrism {
-            id: "magnet-rail-upper:0".into(),
-            ring: stadium_ring(60., 6.1, 40., 3.2, rounded),
-            z_min: 1.7,
-            z_max: 3.8,
-            semantic: Some(FeatureSemantic::MagnetRail),
-        });
+        t_ops.push(with_semantic(
+            subtract_prism(
+                "magnet-rail-upper:0",
+                stadium_ring(60., 6.1, 40., 3.2, rounded),
+                1.7,
+                3.8,
+            ),
+            FeatureSemantic::MagnetRail,
+        ));
         assert_watertight_stl_and_step(
             &ops_body_ir("top-case", boardstudio_contracts::BodyRole::TopCase, t_ops),
             expected_cylinders,
@@ -809,32 +776,37 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
     // (b) DiscArray magnetic rail: union land + 5 opposed blind circular pockets.
     let disc_xs = [40.0, 50.0, 60.0, 70.0, 80.0];
     let mut disc_b_ops = bottom_shell();
-    disc_b_ops.push(BodyOp::UnionPrism {
-        id: "magnet-rail-land:0".into(),
-        ring: rail_land,
-        z_min: -3.6,
-        z_max: 1.7,
-        allow_exterior: false,
-        semantic: None,
-    });
+    disc_b_ops.push(union_prism(
+        "magnet-rail-land:0",
+        rail_land,
+        -3.6,
+        1.7,
+        false,
+    ));
     let mut disc_t_ops = top_shell();
     for (i, x) in disc_xs.into_iter().enumerate() {
-        disc_b_ops.push(BodyOp::SubtractCylinder {
-            id: format!("magnet-rail-disc-lower:0:{i}"),
-            at: Vec2 { x, y: 6.1 },
-            radius: 2.6,
-            z_min: -0.4,
-            z_max: 1.7,
-            semantic: Some(FeatureSemantic::MagnetRail),
-        });
-        disc_t_ops.push(BodyOp::SubtractCylinder {
-            id: format!("magnet-rail-disc-upper:0:{i}"),
-            at: Vec2 { x, y: 6.1 },
-            radius: 2.6,
-            z_min: 1.7,
-            z_max: 3.8,
-            semantic: Some(FeatureSemantic::MagnetRail),
-        });
+        disc_b_ops.push(with_semantic(
+            subtract_cylinder(
+                &format!("magnet-rail-disc-lower:0:{i}"),
+                x,
+                6.1,
+                2.6,
+                -0.4,
+                1.7,
+            ),
+            FeatureSemantic::MagnetRail,
+        ));
+        disc_t_ops.push(with_semantic(
+            subtract_cylinder(
+                &format!("magnet-rail-disc-upper:0:{i}"),
+                x,
+                6.1,
+                2.6,
+                1.7,
+                3.8,
+            ),
+            FeatureSemantic::MagnetRail,
+        ));
     }
     assert_watertight_stl_and_step(
         &ops_body_ir(
@@ -862,30 +834,21 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
     for (i, (x, y)) in sites.into_iter().enumerate() {
         let land_y0 = if y < 30. { 0.05 } else { 51.0 };
         let land_y1 = if y < 30. { 9.0 } else { 59.95 };
-        mag_b_ops.push(BodyOp::UnionPrism {
-            id: format!("magnet-land:{i}"),
-            ring: exact_rect(x - 3.5, land_y0, x + 3.5, land_y1),
-            z_min: -3.6,
-            z_max: 1.7,
-            allow_exterior: false,
-            semantic: None,
-        });
-        mag_b_ops.push(BodyOp::SubtractCylinder {
-            id: format!("magnet-pocket-lower:{i}"),
-            at: Vec2 { x, y },
-            radius: 1.55,
-            z_min: -0.4,
-            z_max: 1.7,
-            semantic: Some(FeatureSemantic::MagnetPocket),
-        });
-        mag_t_ops.push(BodyOp::SubtractCylinder {
-            id: format!("magnet-pocket-upper:{i}"),
-            at: Vec2 { x, y },
-            radius: 1.55,
-            z_min: 1.7,
-            z_max: 3.8,
-            semantic: Some(FeatureSemantic::MagnetPocket),
-        });
+        mag_b_ops.push(union_prism(
+            &format!("magnet-land:{i}"),
+            exact_rect(x - 3.5, land_y0, x + 3.5, land_y1),
+            -3.6,
+            1.7,
+            false,
+        ));
+        mag_b_ops.push(with_semantic(
+            subtract_cylinder(&format!("magnet-pocket-lower:{i}"), x, y, 1.55, -0.4, 1.7),
+            FeatureSemantic::MagnetPocket,
+        ));
+        mag_t_ops.push(with_semantic(
+            subtract_cylinder(&format!("magnet-pocket-upper:{i}"), x, y, 1.55, 1.7, 3.8),
+            FeatureSemantic::MagnetPocket,
+        ));
     }
     assert_watertight_stl_and_step(
         &ops_body_ir(

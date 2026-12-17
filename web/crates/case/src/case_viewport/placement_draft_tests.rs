@@ -436,12 +436,7 @@ fn external_undo_or_construction_change_marks_stale_and_blocks_apply() {
         .commit_with("shift wall", |accepted| {
             let mut doc = (*accepted.document).clone();
             doc.mechanical.as_mut().unwrap().wall_thickness += 0.5;
-            Resolution::submit(
-                vec!["board".into()],
-                EditOperation::ReplaceDocument {
-                    document: Box::new(doc),
-                },
-            )
+            replace_document(doc)
         })
         .unwrap();
 
@@ -530,12 +525,7 @@ fn regenerate_unpinned_refreshes_half_label_and_part_references() {
                 .find(|p| p.id == "sw1")
                 .unwrap()
                 .reference = "SW99".into();
-            Resolution::submit(
-                vec!["board".into()],
-                EditOperation::ReplaceDocument {
-                    document: Box::new(next),
-                },
-            )
+            replace_document(next)
         })
         .unwrap();
 
@@ -851,13 +841,7 @@ fn construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes() {
         boardstudio_model::model::GasketStyle::PoronStrip,
         boardstudio_model::model::GasketCarrier::Plate,
         boardstudio_model::model::PlateMode::Plated,
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.2,
-            min_per_half: 4,
-        },
+        magnets_closure(0.2),
     );
     let base = ConstructionFingerprint::from_configuration(&config);
     assert_ne!(
@@ -974,13 +958,7 @@ fn regeneration_suggestions_fall_back_to_current_suggested_mounts_for_foreign_on
         GasketStyle::PoronStrip,
         GasketCarrier::Plate,
         PlateMode::Plated,
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.2,
-            min_per_half: 4,
-        },
+        magnets_closure(0.2),
     );
     // Saved closure_mounts holds only a foreign screw entry (wrong closure kind).
     config.closure_mounts = Some(vec![ClosureMount::new(
@@ -1381,13 +1359,7 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
         GasketStyle::PoronStrip,
         GasketCarrier::Plate,
         PlateMode::Plated,
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        },
+        magnets_closure(0.15),
     );
     // The mount pins a region id that does not exist, so no closure site
     // can accept it.
@@ -2552,7 +2524,8 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
     let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
-    // 1. Pin-only change on linked magnetic rail blocks Apply + can_apply when partner clearance is unavailable.
+    // Pin-only, remove-only, unpin, and existing-rail removal on linked rails all block
+    // Apply + can_apply when partner clearance is unavailable.
     controller
         .enter_from_snapshot(&accepted, &left_scope, 1, None)
         .expect("enter deferred rail session");
@@ -2568,72 +2541,56 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
                 .expect("seeded unpinned magnetic rail")
         })
         .unwrap();
-    assert!(controller.toggle_pin(&rail_id));
-    dom.render_immediate_to_vec();
-    controller
-        .with_session(|s| {
-            assert!(s.evaluator.partner_validation_error().is_some());
-            let reason = s
-                .commit_block_reason()
-                .expect("pin-only linked rail edit must block without partner clearance");
-            assert!(reason.contains("Partner half"), "{reason}");
-        })
-        .unwrap();
-    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
-
-    // 2. Remove-only change on linked magnetic rail blocks Apply + can_apply when partner clearance is unavailable.
-    controller.cancel(Some(view), None, None);
-    controller
-        .enter_from_snapshot(&accepted, &left_scope, 1, None)
-        .expect("reenter deferred rail session");
-    controller.remove_rail(&rail_id).expect("remove rail");
-    dom.render_immediate_to_vec();
-    controller
-        .with_session(|s| {
-            assert!(s.evaluator.partner_validation_error().is_some());
-            let reason = s
-                .commit_block_reason()
-                .expect("removed linked rail edit must block without partner clearance");
-            assert!(reason.contains("Partner half"), "{reason}");
-        })
-        .unwrap();
-    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
-
-    // 3. Unpinning and removing an existing Linked rail record both block Apply + can_apply when partner clearance is unavailable.
-    controller.cancel(Some(view), None, None);
-    controller
-        .enter_from_snapshot(&accepted, &left_scope, 1, None)
-        .expect("reenter deferred rail session for existing rail unpin");
-    assert!(controller.toggle_pin(&existing_rail_id));
-    dom.render_immediate_to_vec();
-    controller
-        .with_session(|s| {
-            assert!(s.evaluator.partner_validation_error().is_some());
-            let reason = s
-                .commit_block_reason()
-                .expect("unpinning existing linked rail must block without partner clearance");
-            assert!(reason.contains("Partner half"), "{reason}");
-        })
-        .unwrap();
-    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
-
-    controller.cancel(Some(view), None, None);
-    controller
-        .enter_from_snapshot(&accepted, &left_scope, 1, None)
-        .expect("reenter deferred rail session for existing rail removal");
-    controller
-        .remove_rail(&existing_rail_id)
-        .expect("remove existing linked rail");
-    dom.render_immediate_to_vec();
-    controller
-        .with_session(|s| {
-            assert!(s.evaluator.partner_validation_error().is_some());
-            let reason = s
-                .commit_block_reason()
-                .expect("removing existing linked rail must block without partner clearance");
-            assert!(reason.contains("Partner half"), "{reason}");
-        })
-        .unwrap();
+    for (enter_message, context, existing, pin) in [
+        (
+            "reenter deferred rail session",
+            "pin-only linked rail edit must block without partner clearance",
+            false,
+            true,
+        ),
+        (
+            "reenter deferred rail session",
+            "removed linked rail edit must block without partner clearance",
+            false,
+            false,
+        ),
+        (
+            "reenter deferred rail session for existing rail unpin",
+            "unpinning existing linked rail must block without partner clearance",
+            true,
+            true,
+        ),
+        (
+            "reenter deferred rail session for existing rail removal",
+            "removing existing linked rail must block without partner clearance",
+            true,
+            false,
+        ),
+    ] {
+        controller.cancel(Some(view), None, None);
+        controller
+            .enter_from_snapshot(&accepted, &left_scope, 1, None)
+            .expect(enter_message);
+        let rail_id = if existing {
+            &existing_rail_id
+        } else {
+            &rail_id
+        };
+        if pin {
+            assert!(controller.toggle_pin(rail_id));
+        } else {
+            controller.remove_rail(rail_id).expect("remove rail");
+        }
+        dom.render_immediate_to_vec();
+        controller
+            .with_session(|s| {
+                assert!(s.evaluator.partner_validation_error().is_some());
+                let reason = s.commit_block_reason().expect(context);
+                assert!(reason.contains("Partner half"), "{reason}");
+            })
+            .unwrap();
+        assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
+    }
     assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
 }
 
@@ -2669,6 +2626,26 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
             contours: Rc::from([]),
         })
     }
+
+    let handle = |id: &str,
+                  x: f32,
+                  y: f32,
+                  z: f32,
+                  normal: (f32, f32),
+                  length: f32,
+                  target: ViewerHandleTarget| ViewerHandle {
+        id: id.into(),
+        x,
+        y,
+        z,
+        tangent_x: 1.0,
+        tangent_y: 0.0,
+        normal_x: normal.0,
+        normal_y: normal.1,
+        length,
+        invalid: false,
+        target,
+    };
 
     // 1. Amber primary + red linked gasket support across deferred and instant gesture flows.
     let mut gk_mech = default_mech_config("board");
@@ -2778,37 +2755,30 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
 
     let gk_sup_id = sup_template.id.clone();
     let handle_primary = format!("gasket-handle:{gk_sup_id}");
+    let gk_normal = (sup_template.normal.x as f32, sup_template.normal.y as f32);
     let gk_handles = vec![
-        ViewerHandle {
-            id: "gasket-handle:g-left".into(),
-            x: (mid_x - 45.0) as f32,
-            y: track_y as f32,
-            z: 1.0,
-            tangent_x: 1.0,
-            tangent_y: 0.0,
-            normal_x: sup_template.normal.x as f32,
-            normal_y: sup_template.normal.y as f32,
-            length: 10.0,
-            invalid: false,
-            target: ViewerHandleTarget::Gasket {
+        handle(
+            "gasket-handle:g-left",
+            (mid_x - 45.0) as f32,
+            track_y as f32,
+            1.0,
+            gk_normal,
+            10.0,
+            ViewerHandleTarget::Gasket {
                 support_id: "g-left".into(),
             },
-        },
-        ViewerHandle {
-            id: handle_primary.clone(),
-            x: (mid_x - 45.0) as f32,
-            y: track_y as f32,
-            z: 1.0,
-            tangent_x: 1.0,
-            tangent_y: 0.0,
-            normal_x: sup_template.normal.x as f32,
-            normal_y: sup_template.normal.y as f32,
-            length: 10.0,
-            invalid: false,
-            target: ViewerHandleTarget::Gasket {
+        ),
+        handle(
+            &handle_primary,
+            (mid_x - 45.0) as f32,
+            track_y as f32,
+            1.0,
+            gk_normal,
+            10.0,
+            ViewerHandleTarget::Gasket {
                 support_id: gk_sup_id.clone(),
             },
-        },
+        ),
     ];
     let gk_gesture = Rc::new(RefCell::new(CaseDrag::default()));
     let gk_ident = ViewerIdentity {
@@ -2832,6 +2802,9 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         transient: None,
         bridge: None,
     };
+    let gk_drag = |phase: HandleGesturePhase, id: &str, at: Option<[f32; 3]>| {
+        handle_case_gesture(make_gk_ctx(), phase, id, at);
+    };
 
     gk_ctrl
         .enter(&gk_rt, &gk_scope, 0, None, None, None)
@@ -2844,14 +2817,12 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         s.base_draft = s.draft.clone();
         s.re_evaluate();
     }
-    handle_case_gesture(
-        make_gk_ctx(),
+    gk_drag(
         HandleGesturePhase::Start,
         "gasket-handle:g-left",
         Some([(mid_x - 45.0) as f32, track_y as f32, 0.0]),
     );
-    handle_case_gesture(
-        make_gk_ctx(),
+    gk_drag(
         HandleGesturePhase::Move,
         "gasket-handle:g-left",
         Some([(mid_x - 42.0) as f32, track_y as f32, 0.0]),
@@ -2870,8 +2841,7 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
             );
         })
         .unwrap();
-    handle_case_gesture(
-        make_gk_ctx(),
+    gk_drag(
         HandleGesturePhase::End,
         "gasket-handle:g-left",
         Some([(mid_x - 42.0) as f32, track_y as f32, 0.0]),
@@ -2885,8 +2855,7 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
     gk_ctrl.cancel(None, None, None);
 
     // Instant move on the same amber-primary + red-linked pair must never advertise save.
-    handle_case_gesture(
-        make_gk_ctx(),
+    gk_drag(
         HandleGesturePhase::Start,
         &handle_primary,
         Some([(mid_x - 45.0) as f32, track_y as f32, 0.0]),
@@ -2917,8 +2886,7 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         let prim_cand = gk_ctrl.candidate(&gk_sup_id).unwrap();
         drag.set_before(vec![prim_cand, g_right_cand]);
     }
-    handle_case_gesture(
-        make_gk_ctx(),
+    gk_drag(
         HandleGesturePhase::Move,
         &handle_primary,
         Some([(mid_x - 42.0) as f32, track_y as f32, 0.0]),
@@ -2943,12 +2911,7 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
             && instant_amber_red.contains("move to a clear position"),
         "{instant_amber_red}"
     );
-    handle_case_gesture(
-        make_gk_ctx(),
-        HandleGesturePhase::Cancel,
-        &handle_primary,
-        None,
-    );
+    gk_drag(HandleGesturePhase::Cancel, &handle_primary, None);
 
     // 2. Incomplete battery fit, Stale session, and Clear pose through handle_case_gesture.
     let (bat_rt, bat_scope, bat_accepted) = open_placement_project(centered_battery_doc());
@@ -2962,35 +2925,27 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         selection: bat_sel,
     } = bat_bag;
     let bat_handles = vec![
-        ViewerHandle {
-            id: "case-battery".into(),
-            x: 50.0,
-            y: 35.0,
-            z: -1.6,
-            tangent_x: 1.0,
-            tangent_y: 0.0,
-            normal_x: 0.0,
-            normal_y: 1.0,
-            length: 10.0,
-            invalid: false,
-            target: ViewerHandleTarget::Battery,
-        },
-        ViewerHandle {
-            id: "case-mount:suspension/m2".into(),
-            x: 80.0,
-            y: 50.0,
-            z: 1.0,
-            tangent_x: 1.0,
-            tangent_y: 0.0,
-            normal_x: 0.0,
-            normal_y: 1.0,
-            length: 7.5,
-            invalid: false,
-            target: ViewerHandleTarget::Mount {
+        handle(
+            "case-battery",
+            50.0,
+            35.0,
+            -1.6,
+            (0.0, 1.0),
+            10.0,
+            ViewerHandleTarget::Battery,
+        ),
+        handle(
+            "case-mount:suspension/m2",
+            80.0,
+            50.0,
+            1.0,
+            (0.0, 1.0),
+            7.5,
+            ViewerHandleTarget::Mount {
                 owner: Collection::Suspension,
                 mount_id: "m2".into(),
             },
-        },
+        ),
     ];
     let bat_gesture = Rc::new(RefCell::new(CaseDrag::default()));
     let bat_ident = ViewerIdentity {
@@ -3014,6 +2969,9 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         transient: None,
         bridge: None,
     };
+    let bat_drag = |phase: HandleGesturePhase, id: &str, at: Option<[f32; 3]>| {
+        handle_case_gesture(make_bat_ctx(), phase, id, at);
+    };
 
     // Incomplete battery fit in deferred mode must withhold Apply guidance.
     bat_ctrl
@@ -3029,20 +2987,17 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
             &s.config,
         );
     }
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::Start,
         "case-battery",
         Some([50.0, 35.0, -1.6]),
     );
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::Move,
         "case-battery",
         Some([52.0, 35.0, -1.6]),
     );
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::End,
         "case-battery",
         Some([52.0, 35.0, -1.6]),
@@ -3069,20 +3024,17 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
             construction_changed: true,
         });
     }
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::Start,
         "case-mount:suspension/m2",
         Some([80.0, 50.0, 1.0]),
     );
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::Move,
         "case-mount:suspension/m2",
         Some([75.0, 50.0, 1.0]),
     );
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::End,
         "case-mount:suspension/m2",
         Some([75.0, 50.0, 1.0]),
@@ -3098,14 +3050,12 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
     bat_ctrl
         .enter(&bat_rt, &bat_scope, 1, None, None, None)
         .unwrap();
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::Start,
         "case-mount:suspension/m2",
         Some([80.0, 50.0, 1.0]),
     );
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::End,
         "case-mount:suspension/m2",
         Some([75.0, 50.0, 1.0]),
@@ -3117,25 +3067,18 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
     );
     bat_ctrl.cancel(None, None, None);
 
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::Start,
         "case-mount:suspension/m2",
         Some([80.0, 50.0, 1.0]),
     );
-    handle_case_gesture(
-        make_bat_ctx(),
+    bat_drag(
         HandleGesturePhase::Move,
         "case-mount:suspension/m2",
         Some([75.0, 50.0, 1.0]),
     );
     assert_eq!(bat_msg().as_deref(), Some("Release to save position."));
-    handle_case_gesture(
-        make_bat_ctx(),
-        HandleGesturePhase::Cancel,
-        "case-mount:suspension/m2",
-        None,
-    );
+    bat_drag(HandleGesturePhase::Cancel, "case-mount:suspension/m2", None);
 }
 
 #[test]
@@ -3225,13 +3168,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
         GasketStyle::PoronStrip,
         GasketCarrier::Pcb,
         PlateMode::Plated,
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.2,
-            min_per_half: 4,
-        },
+        magnets_closure(0.2),
     );
     let baseline_asm = baseline_assembly(
         "split-magnet-baseline",
@@ -3408,12 +3345,7 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
         .commit_with("raise plate_to_pcb externally", |accepted| {
             let mut next = (*accepted.document).clone();
             next.mechanical.as_mut().unwrap().plate_to_pcb = 5.5;
-            Resolution::submit(
-                vec!["board".into()],
-                EditOperation::ReplaceDocument {
-                    document: Box::new(next),
-                },
-            )
+            replace_document(next)
         })
         .unwrap();
 
@@ -3513,6 +3445,27 @@ fn open_left_project(doc: ProjectDoc) -> (Rc<Runtime>, Scope, AcceptedSnapshot) 
 /// Accepted-document revision, for unchanged-revision assertions after blocked commits.
 fn accepted_revision(runtime: &Rc<Runtime>) -> u64 {
     runtime.model().accepted.as_ref().unwrap().document.revision
+}
+
+/// The shared discrete-magnets closure spec (3.0 x 2.1 mm, 3.0 step, 4 per half).
+fn magnets_closure(radial_clearance_mm: f64) -> CaseClosureSpec {
+    CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm,
+        min_per_half: 4,
+    }
+}
+
+/// Submit a whole-document replacement on the `board` board.
+fn replace_document(document: ProjectDoc) -> Resolution {
+    Resolution::submit(
+        vec!["board".into()],
+        EditOperation::ReplaceDocument {
+            document: Box::new(document),
+        },
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -4504,12 +4457,7 @@ fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
         .commit_with("bump wall for undo", |accepted| {
             let mut next = (*accepted.document).clone();
             next.mechanical.as_mut().unwrap().wall_thickness += 0.5;
-            Resolution::submit(
-                vec!["board".into()],
-                EditOperation::ReplaceDocument {
-                    document: Box::new(next),
-                },
-            )
+            replace_document(next)
         })
         .unwrap();
     let accepted = runtime.model().accepted.unwrap();
