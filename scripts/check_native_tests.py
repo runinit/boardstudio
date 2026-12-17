@@ -225,7 +225,9 @@ def load_baseline(path: Path) -> dict[str, list[str]]:
 
 
 def missing(baseline: dict[str, list[str]], run: Run, full: bool) -> dict[str, list[str]]:
-    """Baselined tests the run did not execute. A partial run checks only the binaries it ran."""
+    """Baselined tests the run did not execute. A partial run checks only the binaries it ran,
+    so binary names must stay unique across the workspace (two packages sharing one test
+    binary name would false-fail scoped runs against the merged entry)."""
     gone: dict[str, list[str]] = {}
     for binary, names in baseline.items():
         if not full and binary not in run.binaries:
@@ -281,16 +283,16 @@ def verify(outputs: list[str], *, full: bool, update: bool = False,
     if full and run.count() == 0:
         print("check: native tests: full run executed zero tests", file=sys.stderr)
         return False, False
-    if baseline_path is None or (not baseline_path.exists() and not update):
+    if baseline_path is None:
         print(f"check: native tests: {run.count()} test(s) executed across {len(run.binaries)} binaries")
         return True, False
+    if not baseline_path.exists() and not update:
+        print(f"check: native tests: {baseline_path} is missing; create it with "
+              "`python3 scripts/check.py test --update-native-baseline`", file=sys.stderr)
+        return False, False
     try:
         baseline = load_baseline(baseline_path)
     except FileNotFoundError:
-        if not update:
-            print(f"check: native tests: {baseline_path} is missing; create it with "
-                  "`python3 scripts/check.py test --update-native-baseline`", file=sys.stderr)
-            return False, False
         baseline = {}
     except ValueError as error:
         print(f"check: native tests: unreadable baseline: {error}", file=sys.stderr)

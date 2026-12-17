@@ -194,12 +194,14 @@ class VerifyTests(unittest.TestCase):
             with self.subTest(output=output), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(guard.verify([output], full=True), (False, False))
 
-    def test_missing_explicit_baseline_does_not_fail(self):
+    def test_missing_explicit_baseline_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             output = CORE_OUTPUT.replace("drops_pairs ... FAILED", "drops_pairs ... ok").replace(
                 "FAILED. 2 passed; 1 failed", "ok. 3 passed; 0 failed")
-            self.assertEqual(guard.verify([output], full=True, baseline_path=Path(directory) / "missing"),
-                             (True, False))
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(guard.verify([output], full=True, baseline_path=Path(directory) / "missing"),
+                                 (False, False))
+            self.assertIn("--update-native-baseline", stderr.getvalue())
 
     def test_no_binary_output_fails_closed_for_full_update_and_unrecognized_text(self):
         with contextlib.redirect_stderr(io.StringIO()):
