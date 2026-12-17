@@ -600,7 +600,7 @@ fn dpr_change_replaces_its_listener_and_resizes_the_canvas() {
         .unwrap(),
     )
     .unwrap();
-    let (f, host) = mounted("");
+    let (f, _host) = mounted("");
     let key = JsValue::from_str("devicePixelRatio");
     let previous = Object::get_own_property_descriptor(window, &key);
     let descriptor = Object::new();

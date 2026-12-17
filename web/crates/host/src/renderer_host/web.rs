@@ -10,8 +10,8 @@ mod packets;
 mod scene;
 
 use super::{
-    CanvasAttributes, CaseCanvasScene, ParkPlacement, RendererStatus, SceneMeshBuffers, Status,
-    WARM_POOL_CAPACITY, park_placement, parked_case_hit, parked_scene_hit,
+    CanvasAttributes, CaseCanvasScene, ParkPlacement, RendererStatus, Status, WARM_POOL_CAPACITY,
+    park_placement, parked_case_hit, parked_scene_hit,
 };
 use crate::dom::js_error;
 use canvas::{release_context, release_renderer};
@@ -676,6 +676,7 @@ impl Drop for RendererPageHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_host::SceneMeshBuffers;
     use futures_util::poll;
     use gloo_timers::future::TimeoutFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
