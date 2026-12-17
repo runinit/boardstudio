@@ -1437,7 +1437,7 @@ pub(crate) fn fallback_gasket_live_outputs(
         .map(|base| base + groove_inner + OFFSET_GRID_ALLOWANCE)
         .filter(|o| o.is_finite());
     let outer_shell_contours = fallback_offset
-        .filter(|&o| o > config.wall_thickness + config.clearance)
+        .filter(|&o| o > wall + config.clearance)
         .and_then(|o| expanded_outline(contours, o, document.revision).ok())
         .filter(|r| !r.is_empty())
         .or_else(|| {
@@ -1460,9 +1460,8 @@ pub(crate) fn fallback_gasket_live_outputs(
         spec.compression.downward_travel_mm,
     )
     .0;
-    let tower_width = fallback_offset.unwrap_or(config.wall_thickness + config.clearance)
-        - spec.compression.tolerance_mm
-        - front;
+    let tower_width =
+        fallback_offset.unwrap_or(wall + config.clearance) - spec.compression.tolerance_mm - front;
     let bezel_top = spec.two_piece.map_or(
         if spec.plate_mode == PlateMode::Plateless {
             PLATELESS_BEZEL_TOP_MM
@@ -1501,4 +1500,40 @@ pub(crate) fn fallback_gasket_live_outputs(
         bar_rounded,
     });
     (outer_shell_contours, live_gasket, magnetic_shell)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{rectangle_gasket_fixture, two_piece_spec};
+
+    fn fallback_tower_width(bezel_margin: f64) -> f64 {
+        let (mut document, contours) = rectangle_gasket_fixture();
+        let config = document.mechanical.as_mut().unwrap();
+        config.wall_thickness = 2.0;
+        let EnclosureArchitecture::Gasket { two_piece, .. } = &mut config.architecture else {
+            panic!("fixture must be a gasket architecture");
+        };
+        *two_piece = Some(two_piece_spec(bezel_margin, None, None));
+        let config = document.mechanical.as_ref().unwrap();
+        let spec = GasketSpec::of(&config.architecture).unwrap();
+        let (_, live_gasket, _) =
+            fallback_gasket_live_outputs(&document, config, &contours, &contours, &[], None, spec);
+        live_gasket
+            .tower
+            .expect("fallback builds a live tower")
+            .width
+    }
+
+    #[test]
+    fn fallback_gasket_tower_uses_effective_bezel_aware_wall() {
+        // Bezel 4.0 over a 2.0 wall: the effective bezel-aware wall widens
+        // the fallback tower by exactly the bezel excess over the raw wall.
+        let narrow = fallback_tower_width(2.0);
+        let wide = fallback_tower_width(4.0);
+        assert!(
+            (wide - narrow - 2.0).abs() < 1e-9,
+            "wide={wide}, narrow={narrow}"
+        );
+    }
 }
