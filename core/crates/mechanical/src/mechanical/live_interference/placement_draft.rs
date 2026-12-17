@@ -2008,9 +2008,17 @@ impl PlacementEvaluator {
                 );
             }
         }
+        // Mount hardware is covered once, by the sibling loop above at draft
+        // positions: retired mounts must not constrain the fill at all, and a
+        // moved mount's stale accepted keepout must not double its footprint.
+        let (active, retired) = draft.active_mounts(&self.snapshot);
         for keepout in &self.snapshot.keepouts {
+            let stale_hardware = retired.contains(&keepout.owner)
+                || (keepout.kind == KeepoutKind::ExistingHardware
+                    && active.iter().any(|(mount, _)| mount.id == keepout.owner));
             if !keepout.courtyard_only
                 && keepout.owner != rail.id
+                && !stale_hardware
                 && keepout.z_range.0 < rail_z.1 - 1e-6
                 && keepout.z_range.1 > rail_z.0 + 1e-6
             {

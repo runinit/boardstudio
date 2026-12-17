@@ -1997,6 +1997,92 @@ fn mirror_partner_respects_pair_feature_membership_and_partner_feature_ids() {
 }
 
 #[test]
+fn fill_rail_run_ignores_retired_mount_hardware() {
+    let spec = rail_spec(SQUARE_BAR);
+    let (mut evaluator, compiled_draft, _) = compiled_magnetic_draft(spec);
+    let rail = first_rail(&compiled_draft);
+    let runs =
+        crate::mechanical::gasket::straight_rail_runs(&rail.region_id, &evaluator.snapshot.tracks);
+    let (straight, _) =
+        crate::mechanical::gasket::current_straight_rail_run(&rail, &runs).expect("straight run");
+    let (_, t, n, _) = straight.basis().unwrap();
+    evaluator.snapshot.mounts = vec![(
+        mount("old", v(10.0, 10.0), 2.2, 4.0, None),
+        MountCollection::Suspension,
+    )];
+    // Draft owns Suspension without "old": "old" is retired.
+    let retired_draft = draft([(suspension("new", v(10.0, 60.0)), true)]);
+    let clean = evaluator
+        .fill_rail_run(&retired_draft, &rail)
+        .expect("clean run fills");
+    // Stale hardware keepout squarely on the filled rail's own clear span.
+    let center = add(clean.channel_center, scale(t, clean.length * 0.3));
+    let stale_poly = vec![
+        add(center, add(scale(t, -5.0), scale(n, -15.0))),
+        add(center, add(scale(t, 5.0), scale(n, -15.0))),
+        add(center, add(scale(t, 5.0), scale(n, 15.0))),
+        add(center, add(scale(t, -5.0), scale(n, 15.0))),
+    ];
+    // Control: a live (non-retired) keepout on the same span must shorten fill.
+    evaluator.snapshot.keepouts.push(keepout(
+        "usb-port",
+        KeepoutKind::PortAccessCorridor,
+        stale_poly.clone(),
+        (-10.0, 10.0),
+    ));
+    let live_blocked = evaluator
+        .fill_rail_run(&retired_draft, &rail)
+        .expect("partially blocked run fills clear span");
+    assert!(
+        live_blocked.length + 0.5 < clean.length,
+        "control keepout should shorten fill: {} vs clean {}",
+        live_blocked.length,
+        clean.length
+    );
+    evaluator.snapshot.keepouts.pop();
+    // The retired mount's stale hardware keepout on the same span must not.
+    evaluator.snapshot.keepouts.push(keepout(
+        "old",
+        KeepoutKind::ExistingHardware,
+        stale_poly.clone(),
+        (-10.0, 10.0),
+    ));
+    let filled = evaluator
+        .fill_rail_run(&retired_draft, &rail)
+        .expect("stale hardware must not block fill");
+    assert!(
+        (filled.length - clean.length).abs() < 1e-6,
+        "retired mount hardware shortened fill: {} vs clean {}",
+        filled.length,
+        clean.length
+    );
+    evaluator.snapshot.keepouts.pop();
+    // Moved mount: "old" stays in the draft far off the run, so its stale
+    // accepted keepout on the span must not constrain the fill either; the
+    // draft position (covered by the sibling loop) is the single owner.
+    let moved_draft = draft([(suspension("old", v(10.0, 60.0)), true)]);
+    let moved_clean = evaluator
+        .fill_rail_run(&moved_draft, &rail)
+        .expect("moved-mount clean run fills");
+    evaluator.snapshot.keepouts.push(keepout(
+        "old",
+        KeepoutKind::ExistingHardware,
+        stale_poly,
+        (-10.0, 10.0),
+    ));
+    let moved_filled = evaluator
+        .fill_rail_run(&moved_draft, &rail)
+        .expect("stale moved-mount hardware must not block fill");
+    assert!(
+        (moved_filled.length - moved_clean.length).abs() < 1e-6,
+        "moved mount's stale keepout shortened fill: {} vs clean {}",
+        moved_filled.length,
+        moved_clean.length
+    );
+    evaluator.snapshot.keepouts.pop();
+}
+
+#[test]
 fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() {
     let spec = rail_spec(SQUARE_BAR);
     let (mut evaluator, draft, _) = compiled_magnetic_draft(spec);

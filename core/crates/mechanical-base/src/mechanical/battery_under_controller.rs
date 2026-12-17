@@ -738,6 +738,14 @@ pub fn solve_under_controller_fit(
         fit
     } else {
         let mut fit = solve_battery_fit(ctx, Some(cell), query);
+        // The plain solve already blames `part_id` when its own keepout is
+        // unknown; the unready finding stays the single owner for that owner.
+        fit.findings.retain(|finding| {
+            !matches!(
+                &finding.reason,
+                BatteryBlockReason::UnknownObstacle { owner_id, .. } if owner_id == part_id
+            )
+        });
         fit.findings
             .extend(under_controller_unready_findings(part_id));
         fit
@@ -1505,6 +1513,51 @@ mod tests {
                 BatteryBlockReason::UnknownObstacle { owner_id, .. } if owner_id == "mcu"
             )),
             "{:?}",
+            blocked.findings
+        );
+    }
+
+    #[test]
+    fn unready_under_controller_mount_reports_one_unknown_obstacle_per_owner() {
+        let mut config = rigid_configuration("board");
+        let board = [rectangle(0.0, 0.0, 60.0, 60.0)];
+        let cell = corridor_cell();
+        config.battery = Some(cell.clone());
+        let mut map = KeepoutMap::from_configuration(&config);
+        // Unknown-purpose controller keepout overlapping the cell: the plain
+        // solve already blames "mcu" as unknown, so the unready path must not
+        // add a second unknown-obstacle diagnostic for the same owner.
+        map.add_with_purpose(
+            "mcu",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Unknown(UnknownObstacleReason::UnverifiedAccess),
+            rectangle(14.0, 20.0, 26.0, 42.0).points,
+            (-4.01, -1.6),
+        );
+        let ctx = battery_fit_context(&config, &board);
+        let unready = UnderControllerMount {
+            mount: None,
+            corridor: None,
+            mount_error: None,
+            no_corridor: Some(NoCorridorReason::SingleGroup {
+                populated_groups: 1,
+            }),
+        };
+        let blocked = solve_under_controller_fit(&ctx, &cell, &map, "mcu", Some(&unready));
+        let unknowns: Vec<_> = blocked
+            .findings
+            .iter()
+            .filter(|finding| {
+                matches!(
+                    &finding.reason,
+                    BatteryBlockReason::UnknownObstacle { owner_id, .. } if owner_id == "mcu"
+                )
+            })
+            .collect();
+        assert_eq!(
+            unknowns.len(),
+            1,
+            "duplicate unknown-obstacle diagnostics: {:?}",
             blocked.findings
         );
     }
