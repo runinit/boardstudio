@@ -6,7 +6,7 @@ use crate::workspace::canvas_adapter::LayoutPointer;
 pub(crate) use crate::workspace::types::CanvasSelectionState;
 use crate::workspace::types::LayoutRuntimeBundle;
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, interactions::SnapGuide};
-use boardstudio_model::model::{Part, Vec2};
+use boardstudio_model::model::Vec2;
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_model::selection::SelectionAdapter;
 use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
@@ -39,6 +39,5 @@ pub(crate) struct LayoutCanvasInputs<'a> {
     pub overlay: &'a OutlineOverlay,
     pub selection: &'a CanvasSelectionState,
     pub canvas_aria_label: &'a str,
-    pub visible: &'a [&'a Part],
     pub snap_guide: Option<&'a SnapGuide>,
 }

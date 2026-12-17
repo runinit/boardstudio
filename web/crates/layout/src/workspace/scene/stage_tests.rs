@@ -2,12 +2,9 @@ use super::live_hits::{
     MovedPart, component_z_band, layout_live_hits, mechanical_configuration, mirrored_footprint,
     moved_part_ids, moved_parts,
 };
-use super::stage_3d::{
-    BoardWorldTransform, project_layout_parts, resolve_3d_part_selection_context,
-};
+use super::stage_3d::{BoardWorldTransform, resolve_3d_part_selection_context};
 use crate::objects::TreeContext;
 use boardstudio_model::model::{ProjectDoc, SceneDelta, Vec2};
-use boardstudio_web_ui_shared::viewport_3d::ProjectedPoint;
 
 #[test]
 fn projected_part_hits_keep_layout_selection_kind_and_board_scope() {
@@ -99,36 +96,6 @@ fn board_world_transform_roundtrips_pose_rotation_and_elevation() {
     }
 }
 
-#[test]
-fn projection_preserves_alignment_when_height_or_visibility_is_missing() {
-    let parts = ["offstage", "unknown", "behind", "visible"]
-        .map(|id| (id.to_owned(), Vec2 { x: 2.0, y: 4.0 }));
-    let height = |id: &str| (id != "unknown").then_some(3.0);
-    let project = |points: &[[f32; 3]]| {
-        assert_eq!(points, &[[2.0, 4.0, 3.0]; 3]);
-        vec![
-            ProjectedPoint {
-                x: 120.0,
-                y: 50.0,
-                visible: true,
-            },
-            ProjectedPoint {
-                x: 20.0,
-                y: 50.0,
-                visible: false,
-            },
-            ProjectedPoint {
-                x: 30.0,
-                y: 50.0,
-                visible: true,
-            },
-        ]
-    };
-    assert_eq!(
-        project_layout_parts(parts.into(), &height, &project, (100.0, 80.0)),
-        vec![None, None, None, Some((30.0, 50.0))],
-    );
-}
 
 fn live_bridge_document() -> ProjectDoc {
     use crate::workspace::test_support::switch_document;

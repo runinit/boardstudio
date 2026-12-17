@@ -13,7 +13,7 @@ use crate::objects::{
 };
 use crate::outline::{OutlineInspectorData, OutlineUiState};
 use crate::part_placement::PartPlacementSession;
-use crate::presentation::{anchor_badge, part_rail};
+use crate::presentation::anchor_badge;
 use crate::workspace::canvas_adapter::AnchorRef;
 use crate::workspace::input::LayoutInput;
 use crate::workspace::selection_handlers::LayoutDeleteState;
@@ -26,7 +26,6 @@ pub(crate) struct CanvasSelectionState {
     pub selected_tree_context: Option<ScopedTreeContext>,
     pub canvas_anchor_badge: Option<anchor_badge::AnchorBadge>,
     pub layout_transform_target: Option<(Rc<Matrix>, Rc<MatrixScene>, TreeContext)>,
-    pub part_rail_selection: Option<(String, part_rail::PartRailFacts)>,
 }
 
 #[derive(Clone)]

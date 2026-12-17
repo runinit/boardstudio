@@ -1,15 +1,15 @@
 use super::inputs::{CanvasSelectionState, LayoutCanvasInputs, OutlineOverlay};
-use super::stage_3d::ProjectedRail;
 use crate::mirrored_pair_geometry;
 use crate::objects::{
-    self, LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession, TreeContext,
+    LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession,
 };
 use crate::outline::{OutlineDraftCanvasOverlay, OutlineInspectorData, OutlineRuntimeHandle};
 use crate::part_placement::PartPlacementSession;
 use crate::screen_scale::ui_px_to_world;
 use crate::workspace::canvas::snap_origins;
 use crate::workspace::canvas_adapter::matrix_snap_parameters;
-use crate::{anchor_badge, part_rail};
+use crate::anchor_badge;
+use crate::objects;
 use boardstudio_application::{
     ReadModel, Scope,
     interactions::{SnapGuide, SnapGuideKind, SnapGuideLine},
@@ -73,50 +73,6 @@ pub(crate) fn scene_placement_previews(
                     }
                 }
             }
-        }
-    }
-}
-
-/// The same tool inventory gates anchor picking in the SVG and projected scenes.
-pub(super) fn anchor_pick_overlay(
-    input: &LayoutCanvasInputs<'_>,
-    stage: Option<ProjectedRail>,
-) -> Element {
-    let state = input.layout_state;
-    let selection = input.selection;
-    let active_tool = (state.transform_tool())();
-    let handles = (state.transform_handles())();
-    let anchor = objects::LayoutTransformTool::Anchor;
-    let pick_owner = if let Some((matrix, projection, context)) = &selection.layout_transform_target
-    {
-        if matrix.anchor.is_none()
-            || !objects::transform_tools(context, active_tool, handles, None).contains(&anchor)
-        {
-            return rsx! {};
-        }
-        objects::AnchorPickOwner::Matrix {
-            matrix: matrix.clone(),
-            projection: projection.clone(),
-            context: context.clone(),
-        }
-    } else if let (Some((part_id, facts)), Some(selected)) = (
-        &selection.part_rail_selection,
-        &selection.selected_tree_context,
-    ) && objects::transform_tools(&selected.context, active_tool, handles, Some(*facts))
-        .contains(&anchor)
-    {
-        objects::AnchorPickOwner::Part {
-            part_id: part_id.clone(),
-        }
-    } else {
-        return rsx! {};
-    };
-    rsx! {
-        objects::LayoutAnchorPickOverlay {
-            runtime: objects::LayoutTransformRuntime(input.store.runtime()),
-            pick_owner,
-            project: stage.map(|stage| stage.project),
-            projected_rail: None,
         }
     }
 }
@@ -599,7 +555,7 @@ pub(super) fn finding_marker_draft(
 pub(crate) fn use_canvas_selection_state(
     store: AppStore,
     model: &ReadModel,
-    document: &Arc<ProjectDoc>,
+    _document: &Arc<ProjectDoc>,
     scope: &Scope,
     owner: &LayoutOwnerIdentity,
     camera: &SceneBounds,
@@ -655,32 +611,6 @@ pub(crate) fn use_canvas_selection_state(
         },
     ))();
 
-    let part_rail_selection =
-        selected_tree_context
-            .as_ref()
-            .and_then(|selected| match &selected.context {
-                TreeContext::Component {
-                    part_id: Some(part_id),
-                    matrix_id: None,
-                    ..
-                } => {
-                    let part = document.parts.iter().find(|part| &part.id == part_id)?;
-                    Some((
-                        part_id.clone(),
-                        part_rail::PartRailFacts {
-                            anchored: part.anchor.is_some(),
-                            anchor_column: part.anchor.as_ref().map_or(0, |anchor| anchor.column),
-                            locked: part.locked == Some(true),
-                            member_or_companion: document
-                                .matrices
-                                .iter()
-                                .any(|matrix| matrix.part_ids.contains(part_id)),
-                        },
-                    ))
-                }
-                _ => None,
-            });
-
     let transform_tool_owner = (
         owner.scope.clone(),
         owner.scope.as_ref().map_or(0, |s| s.scope_epoch),
@@ -698,7 +628,6 @@ pub(crate) fn use_canvas_selection_state(
         selected_tree_context,
         canvas_anchor_badge,
         layout_transform_target,
-        part_rail_selection,
     }
 }
 
