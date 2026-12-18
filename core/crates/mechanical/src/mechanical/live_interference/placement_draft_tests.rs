@@ -560,6 +560,31 @@ fn regeneration_preserves_pinned_items_and_drops_conflicting_suggestions() {
     assert_point(again.get("auto-b").unwrap().item.at(), v(61.0, 45.0));
 }
 
+#[test]
+fn authored_mounts_seed_unpinned_and_repin_is_idempotent() {
+    let (mut document, contours) = rectangle_gasket_fixture();
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let config = document.mechanical.as_mut().unwrap();
+    config.mounts = vec![
+        boss("s1", v(20.0, 20.0), 4.0),
+        boss("s2", v(60.0, 40.0), 4.0),
+    ];
+    config.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::GasketScrew,
+        boss("c1", v(60.0, 10.0), 4.0),
+    )]);
+    let base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &assembly);
+    for id in ["s1", "s2", "c1"] {
+        let candidate = base.get(id).unwrap_or_else(|| panic!("{id} seeds the draft"));
+        assert!(!candidate.pinned, "{id} starts unpinned");
+    }
+    let mut draft = base.clone();
+    assert!(draft.set_pinned("s2", true));
+    assert!(draft.set_pinned("s2", true));
+    assert!(draft.get("s2").unwrap().pinned);
+}
+
 // Deliverable 4: mirrored-partner preview coordinates.
 
 #[test]
