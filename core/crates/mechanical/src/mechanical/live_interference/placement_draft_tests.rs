@@ -1383,11 +1383,13 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
     let generated = current.regenerate_unpinned(
         &rails,
         [
+            test_rail("pinned-rail", v(90.0, 4.0), profile),
             test_rail("rail-overlap", v(33.0, 4.0), profile),
             test_rail("gasket-overlap", v(62.0, 4.0), profile),
             test_rail("clear", v(84.0, 4.0), profile),
         ],
     );
+    // The suggestion reusing the pinned rail id loses to the pinned rail.
     assert_eq!(generated.get("pinned-rail"), current.get("pinned-rail"));
     assert_eq!(generated.get("pinned-gasket"), current.get("pinned-gasket"));
     assert_eq!(generated.candidates.len(), 3);
@@ -1466,6 +1468,9 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
         })
         .collect();
     assert!(rail_ids.len() >= 2);
+    for rail in &initial.magnetic_rails {
+        assert!(base.get(&rail.id).is_some(), "rail {} seeds", rail.id);
+    }
     let removed_id = rail_ids.remove(0);
     let pinned_id = rail_ids.remove(0);
 
@@ -1522,6 +1527,69 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
             .any(|rail| rail.id == removed_id),
         "unpinning a sibling must not resurrect suppressed rail"
     );
+}
+
+#[test]
+fn resolved_rail_slide_along_tangent_pins_and_counts_a_single_move() {
+    let (_, base, assembly) = compiled_magnetic_draft(rail_spec(SQUARE_BAR));
+    let seed = assembly
+        .magnetic_rails
+        .first()
+        .expect("resolved rail")
+        .clone();
+    let mut slid = seed.clone();
+    for point in [&mut slid.at, &mut slid.channel_center] {
+        point.x += seed.tangent.x * 2.0;
+        point.y += seed.tangent.y * 2.0;
+    }
+    let mut draft = base.clone();
+    draft.place(PlacementItem::MagneticRail { rail: slid });
+    let placed = draft.get(&seed.id).expect("slid rail");
+    assert!(placed.pinned, "sliding pins the rail");
+    let PlacementItem::MagneticRail { rail } = &placed.item else {
+        panic!("rail item kind");
+    };
+    assert_eq!(rail.at.x, seed.at.x + seed.tangent.x * 2.0);
+    assert_eq!(rail.at.y, seed.at.y + seed.tangent.y * 2.0);
+    assert_eq!(
+        rail.channel_center.x,
+        seed.channel_center.x + seed.tangent.x * 2.0
+    );
+    assert_eq!(
+        rail.channel_center.y,
+        seed.channel_center.y + seed.tangent.y * 2.0
+    );
+    let diff = draft.changes_since(&base).summary;
+    assert_eq!(diff.moved.len(), 1, "the slide counts as one move: {diff:?}");
+}
+
+#[test]
+fn resolved_rail_length_edit_lowers_a_single_user_anchor() {
+    let (_, base, assembly) = compiled_magnetic_draft(rail_spec(SQUARE_BAR));
+    let seed = assembly
+        .magnetic_rails
+        .first()
+        .expect("resolved rail")
+        .clone();
+    // Length edit: same centre, longer channel, still one pinned anchor.
+    let mut longer = seed.clone();
+    longer.length = seed.length + 5.0;
+    let mut draft = base.clone();
+    draft.place(PlacementItem::MagneticRail { rail: longer });
+    let edits = draft
+        .changes_since(&base)
+        .commit_edits(&board_target(), None, None)
+        .expect("placement edits");
+    assert_eq!(edits.len(), 1, "one rail batch: {edits:?}");
+    let MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) =
+        &edits[0].change
+    else {
+        panic!("length edit lowers to a magnetic-rail SetPlacement: {edits:?}");
+    };
+    assert_eq!(rails.len(), 1);
+    assert_eq!(rails[0].id, seed.id);
+    assert_eq!(rails[0].length, Some(seed.length + 5.0));
+    assert_eq!(rails[0].placement, Some(GasketPlacement::User));
 }
 
 #[test]
@@ -1604,14 +1672,14 @@ fn partner_half_obstacles_surface_with_partner_attribution() {
     );
 }
 
-fn four_magnet_document() -> (ProjectDoc, Vec<Contour>) {
+fn four_magnet_document_with(radial_clearance_mm: f64) -> (ProjectDoc, Vec<Contour>) {
     let (mut document, contours) = rectangle_gasket_fixture();
     // These pinning scenarios use the default pad and tuning, not the fixture overrides.
     document.mechanical.as_mut().unwrap().architecture = gasket_with(CaseClosureSpec::Magnets {
         diameter_mm: 3.0,
         depth_mm: 2.1,
         step_height_mm: 3.0,
-        radial_clearance_mm: 0.2,
+        radial_clearance_mm,
         min_per_half: 4,
     });
     (document, contours)
@@ -1619,7 +1687,7 @@ fn four_magnet_document() -> (ProjectDoc, Vec<Contour>) {
 
 #[test]
 fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen() {
-    let (mut document, contours) = four_magnet_document();
+    let (mut document, contours) = four_magnet_document_with(0.2);
     let initial = crate::mechanical::resolve(&document, &contours);
     assert!(!initial.generation_blocked);
     assert_eq!(initial.suggested_mounts.len(), 4);
@@ -1664,8 +1732,75 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
 }
 
 #[test]
+fn discrete_magnet_move_lowers_closure_batch_without_hole_template() {
+    // Tighter clearance than the reopen coverage above: a separate input that
+    // must still seed discrete sites and lower without a mounting-hole part.
+    let (document, contours) = four_magnet_document_with(0.15);
+    let initial = crate::mechanical::resolve(&document, &contours);
+    assert!(!initial.generation_blocked, "{:?}", initial.diagnostics);
+    assert!(initial.magnetic_rails.is_empty());
+    let base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
+    let closure_ids: Vec<String> = base
+        .candidates
+        .iter()
+        .filter_map(|candidate| match &candidate.item {
+            PlacementItem::Mount {
+                mount,
+                collection: MountCollection::Closure,
+            } => Some(mount.id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        closure_ids.len() >= 4,
+        "discrete magnets seed closure sites: {closure_ids:?}"
+    );
+    let target = closure_ids[0].clone();
+    let PlacementItem::Mount { mount, .. } =
+        base.get(&target).expect("seeded magnet").item.clone()
+    else {
+        panic!("magnet item kind");
+    };
+    let mut draft = base.clone();
+    draft.place(PlacementItem::Mount {
+        mount: Mount {
+            at: Vec2 {
+                x: mount.at.x + 1.0,
+                y: mount.at.y,
+            },
+            ..mount.clone()
+        },
+        collection: MountCollection::Closure,
+    });
+    assert!(draft.get(&target).unwrap().pinned);
+    let edits = draft
+        .changes_since(&base)
+        .commit_edits(&board_target(), None, None)
+        .expect("placement edits");
+    assert!(
+        edits.iter().any(|edit| matches!(
+            &edit.change,
+            MechanicalChange::Mount(MountChange::SetClosureMounts(closures))
+                if !closures.is_empty()
+                    && closures
+                        .iter()
+                        .all(|closure| closure.kind == ClosureMountKind::Magnet)
+        )),
+        "magnet move lowers closure collection: {edits:?}"
+    );
+    assert!(
+        edits.iter().any(|edit| matches!(
+            &edit.change,
+            MechanicalChange::Mount(MountChange::SetClosurePins(pinned_ids))
+                if pinned_ids == &vec![target.clone()]
+        )),
+        "magnet pin is tracked: {edits:?}"
+    );
+}
+
+#[test]
 fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edits() {
-    let (mut document, contours) = four_magnet_document();
+    let (mut document, contours) = four_magnet_document_with(0.2);
     let initial = crate::mechanical::resolve(&document, &contours);
     assert!(!initial.generation_blocked, "{:?}", initial.diagnostics);
     assert_eq!(initial.suggested_mounts.len(), 4);
@@ -2293,6 +2428,8 @@ fn removing_rail_keeps_it_suppressed_across_regenerate_unpinned() {
         .expect("rail id");
     let mut draft = base.clone();
     assert!(draft.remove(&removed_id));
+    assert!(draft.get(&removed_id).is_none());
+    assert!(!draft.remove("missing-rail"));
     assert!(
         draft
             .removed_rails()
@@ -4857,7 +4994,7 @@ fn existing_member_local_mount_without_pair_record_stays_unmirrored() {
 #[test]
 fn materialized_item_ids_tracks_pinned_rails_and_only_pinned_discrete_magnets() {
     // 1. Discrete magnets with closure_mounts: None -> pinning only m0 materializes only m0.
-    let (mag_doc, mag_contours) = four_magnet_document();
+    let (mag_doc, mag_contours) = four_magnet_document_with(0.2);
     let mag_cfg = mag_doc.mechanical.clone().unwrap();
     let mag_asm = crate::mechanical::resolve(&mag_doc, &mag_contours);
     assert!(mag_asm.suggested_mounts.len() >= 2);
@@ -5010,7 +5147,7 @@ fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after
     );
 
     // Magnets baseline must enable track_closure_pins so pinning one magnet emits only pinned + SetClosurePins.
-    let (mag_doc, mag_contours) = four_magnet_document();
+    let (mag_doc, mag_contours) = four_magnet_document_with(0.2);
     let mag_cfg = mag_doc.mechanical.clone().unwrap();
     let mag_asm = crate::mechanical::resolve(&mag_doc, &mag_contours);
     let mag_ev = PlacementEvaluator::new(&mag_doc, &inputs_for(&mag_doc, &mag_contours), &mag_asm);
