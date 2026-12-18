@@ -5,6 +5,7 @@
 use super::battery_fit::{
     BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, HEIGHT_TOLERANCE_MM,
     flat_floor_pocket_gain_mm, solve_battery_fit, supports_flat_floor_pocket,
+    under_pcb_unknown_range,
 };
 use super::part_geometry::{
     battery_edge_exits, battery_local_frame, effective_battery_envelope, effective_battery_keepout,
@@ -13,7 +14,7 @@ use super::part_geometry::{
 use super::part_mount::{ResolvedPartMount, UnderMcuCorridor};
 use super::placement::{
     BatteryFit, SearchRing, battery_candidate_positions, candidate_battery_angles,
-    local_refinement_positions, quantized,
+    local_refinement_positions, push_unique_angle, quantized,
 };
 use super::tilt::SlopedUnderside;
 use crate::geometry2d::{
@@ -142,20 +143,6 @@ fn deterministic_excluded_centers(excluded: &HashSet<CandidateKey>) -> Vec<Vec2>
         }
     }
     excluded_centers
-}
-
-fn push_unique_angle(angles: &mut Vec<f64>, candidate: f64) {
-    if !candidate.is_finite() {
-        return;
-    }
-    let normalized = normalize_battery_angle_deg(candidate);
-    let already_present = angles.iter().any(|&existing| {
-        let diff = (existing - normalized).abs().rem_euclid(360.0);
-        diff.min(360.0 - diff) <= 1.0
-    });
-    if !already_present {
-        angles.push(normalized);
-    }
 }
 
 fn resolve_candidate_angles(
@@ -325,10 +312,8 @@ pub fn cmp_ranked_candidate(
     is_pref(b)
         .cmp(&is_pref(a))
         .then_with(|| quant_f(a.battery.angle_deg).cmp(&quant_f(b.battery.angle_deg)))
-        .then_with(|| quant_f(a.battery.at.x).cmp(&quant_f(b.battery.at.x)))
-        .then_with(|| quant_f(a.battery.at.y).cmp(&quant_f(b.battery.at.y)))
-        .then_with(|| quant_f(a.battery.cable_exit.x).cmp(&quant_f(b.battery.cable_exit.x)))
-        .then_with(|| quant_f(a.battery.cable_exit.y).cmp(&quant_f(b.battery.cable_exit.y)))
+        .then_with(|| quantized(a.battery.at).cmp(&quantized(b.battery.at)))
+        .then_with(|| quantized(a.battery.cable_exit).cmp(&quantized(b.battery.cable_exit)))
         .then_with(|| quant_f(a.battery.size.x).cmp(&quant_f(b.battery.size.x)))
         .then_with(|| quant_f(a.battery.size.y).cmp(&quant_f(b.battery.size.y)))
 }
@@ -440,15 +425,7 @@ pub fn search_best_battery_placement_excluding(
     let base_margin = margin.max(clearance + 0.65);
     let pcb_bottom = query.pcb_bottom();
     let mounts: Vec<&Mount> = ctx.mounts.iter().chain(ctx.closure_mounts.iter()).collect();
-    let gasket_clear = c.architecture.gasket_compression().map_or(0.0, |comp| {
-        comp.downward_travel_mm.max(0.0) + comp.tolerance_mm.max(0.0)
-    });
-    let under_pcb_lo = ctx
-        .nominal_floor_z
-        .min(ctx.occupied_floor_z)
-        .min(-c.pcb_thickness - c.bottom_foam_thickness)
-        - (options.size.z + gasket_clear);
-    let under_pcb_range = (under_pcb_lo, -c.pcb_thickness);
+    let under_pcb_range = under_pcb_unknown_range(ctx, options.size.z);
 
     let wedge = (options.recess_in_wedge && SlopedUnderside::supports_wedge_recess(c))
         .then(|| {
@@ -639,10 +616,8 @@ pub fn search_best_battery_placement_excluding(
             .then_with(|| quant_metric(b.clearance_hint).cmp(&quant_metric(a.clearance_hint)))
             .then_with(|| quant_metric(a.displacement).cmp(&quant_metric(b.displacement)))
             .then_with(|| a.angle_slot.cmp(&b.angle_slot))
-            .then_with(|| quant_f(a.battery.at.x).cmp(&quant_f(b.battery.at.x)))
-            .then_with(|| quant_f(a.battery.at.y).cmp(&quant_f(b.battery.at.y)))
-            .then_with(|| quant_f(a.battery.cable_exit.x).cmp(&quant_f(b.battery.cable_exit.x)))
-            .then_with(|| quant_f(a.battery.cable_exit.y).cmp(&quant_f(b.battery.cable_exit.y)))
+            .then_with(|| quantized(a.battery.at).cmp(&quantized(b.battery.at)))
+            .then_with(|| quantized(a.battery.cable_exit).cmp(&quantized(b.battery.cable_exit)))
             .then_with(|| quant_f(a.battery.size.x).cmp(&quant_f(b.battery.size.x)))
             .then_with(|| quant_f(a.battery.size.y).cmp(&quant_f(b.battery.size.y)))
     };
@@ -978,11 +953,7 @@ pub fn search_best_under_controller_placement(
         }
         y += step;
     }
-    grid.sort_by(|a, b| {
-        quant_f(a.x)
-            .cmp(&quant_f(b.x))
-            .then_with(|| quant_f(a.y).cmp(&quant_f(b.y)))
-    });
+    grid.sort_by_key(|a| quantized(*a));
     for point in grid {
         if distance(point, center) >= 1.0 - 1e-6 {
             positions.push(point);

@@ -222,26 +222,35 @@ fn fold_battery_angle(angle_deg: f64) -> f64 {
     folded
 }
 
+/// Pushes `candidate` unless a yaw within 1° (wrap-aware) is already
+/// present. Folded `(-45, 45]` outline angles and normalized search angles
+/// share this collapse so the search never retries the same yaw.
+pub(super) fn push_unique_angle(angles: &mut Vec<f64>, candidate: f64) {
+    if !candidate.is_finite() {
+        return;
+    }
+    let normalized = normalize_battery_angle_deg(candidate);
+    let already_present = angles.iter().any(|&existing| {
+        let diff = (existing - normalized).abs().rem_euclid(360.0);
+        diff.min(360.0 - diff) <= 1.0
+    });
+    if !already_present {
+        angles.push(normalized);
+    }
+}
+
 /// Candidate battery yaws, best first: the refit preference (or axis-aligned
 /// zero) followed by the dominant non-axis-aligned outline edge angles and a
 /// 45° fallback. Angles are folded modulo 90° into `(-45, 45]`, and duplicate
 /// candidates within 1° collapse so the search never retries the same yaw.
 pub fn candidate_battery_angles(contours: &[Contour], fit: &BatteryFit) -> Vec<f64> {
-    fn add(candidates: &mut Vec<f64>, candidate: f64) {
-        if candidates
-            .iter()
-            .all(|existing| (existing - candidate).abs() > 1.0)
-        {
-            candidates.push(candidate);
-        }
-    }
     let mut candidates: Vec<f64> = Vec::new();
     if fit.near.is_some()
         && let Some(preferred) = fit.preferred_angle_deg.filter(|angle| angle.is_finite())
     {
-        add(&mut candidates, fold_battery_angle(preferred));
+        push_unique_angle(&mut candidates, fold_battery_angle(preferred));
     }
-    add(&mut candidates, 0.0);
+    push_unique_angle(&mut candidates, 0.0);
 
     let min_edge = fit.size.x.min(fit.size.y) * 0.6;
     // Bin dominant outline edges by 2.5° and weight by total edge length.
@@ -276,17 +285,15 @@ pub fn candidate_battery_angles(contours: &[Contour], fit: &BatteryFit) -> Vec<f
             break;
         }
         let angle = weighted / total;
-        if candidates
-            .iter()
-            .any(|existing| (existing - angle).abs() <= 1.0)
-        {
+        let before = candidates.len();
+        push_unique_angle(&mut candidates, angle);
+        if candidates.len() == before {
             continue;
         }
-        candidates.push(angle);
         outline_angles += 1;
     }
     if outline_angles < 4 {
-        add(&mut candidates, 45.0);
+        push_unique_angle(&mut candidates, 45.0);
     }
     candidates.truncate(6);
     candidates

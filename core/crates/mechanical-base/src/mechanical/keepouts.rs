@@ -1,5 +1,6 @@
 //! Board-space occupancy shared by the automatic case placement stages.
 
+use super::battery_fit::BatteryObstacleQuery;
 use super::datums::EnclosureDatums;
 use super::part_geometry::{effective_battery_keepout, sloped_plane_for_battery};
 use super::profiles::{effective_family, is_switch_position, transform_part_points};
@@ -373,64 +374,6 @@ impl KeepoutMap {
         hit
     }
 
-    /// Highest Z at which a battery covering `points` can sit without hitting
-    /// stackable underside features (hotswap sockets, trimmed switch leads, or
-    /// eligible stackable component bodies). Returns `pcb_bottom` when clear so
-    /// thin cells keep the case shallow; drops below overlapping stackable
-    /// features with `clearance` vertical air gap so larger packs sit in a
-    /// deeper cavity beneath them.
-    pub fn battery_ceiling_z(&self, points: &[Vec2], bounds: (Vec2, Vec2), clearance: f64) -> f64 {
-        let pcb_bottom = self.datums.pcb_bottom;
-        let (lo, hi) = bounds;
-        if !finite_bounds(lo, hi) || lo.x > hi.x || lo.y > hi.y {
-            return Self::battery_ceiling_linear(
-                &self.entries,
-                points,
-                bounds,
-                pcb_bottom,
-                clearance,
-            );
-        }
-        let mut lowest_stackable: Option<f64> = None;
-        self.for_each_candidate(lo, hi, |entry| {
-            if entry.purpose == ObstaclePurpose::Stackable
-                && entry.z_range.0 < pcb_bottom - 1e-6
-                && entry.overlaps(points, bounds)
-            {
-                lowest_stackable = Some(
-                    lowest_stackable.map_or(entry.z_range.0, |best: f64| best.min(entry.z_range.0)),
-                );
-            }
-            true
-        });
-        match lowest_stackable {
-            Some(z) => z - clearance.max(0.0),
-            None => pcb_bottom,
-        }
-    }
-
-    fn battery_ceiling_linear(
-        entries: &[Keepout],
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        pcb_bottom: f64,
-        clearance: f64,
-    ) -> f64 {
-        let lowest_stackable = entries
-            .iter()
-            .filter(|entry| {
-                entry.purpose == ObstaclePurpose::Stackable
-                    && entry.z_range.0 < pcb_bottom - 1e-6
-                    && entry.overlaps(points, bounds)
-            })
-            .map(|entry| entry.z_range.0)
-            .reduce(f64::min);
-        match lowest_stackable {
-            Some(z) => z - clearance.max(0.0),
-            None => pcb_bottom,
-        }
-    }
-
     pub fn add_with_z(
         &mut self,
         owner: &str,
@@ -567,7 +510,7 @@ impl KeepoutMap {
     ) {
         let points = effective_battery_keepout(battery, sloped, clearance);
         let bounds = points_bounds(&points);
-        let top = self.battery_ceiling_z(&points, bounds, clearance);
+        let (top, _) = self.battery_ceiling_z(&points, bounds, clearance);
         self.add_with_z(
             "battery",
             KeepoutKind::BatteryAndCable,
@@ -1060,13 +1003,18 @@ mod tests {
         bounds: (Vec2, Vec2),
         clearance: f64,
     ) -> f64 {
-        KeepoutMap::battery_ceiling_linear(
-            map.entries(),
-            points,
-            bounds,
-            map.datums.pcb_bottom,
-            clearance,
-        )
+        let pcb_bottom = map.datums.pcb_bottom;
+        map.entries()
+            .iter()
+            .filter(|entry| {
+                !entry.is_mount_circle()
+                    && entry.purpose == ObstaclePurpose::Stackable
+                    && entry.z_range.0 < pcb_bottom - 1e-6
+                    && entry.overlaps(points, bounds)
+            })
+            .map(|entry| entry.z_range.0)
+            .reduce(f64::min)
+            .map_or(pcb_bottom, |z| z - clearance.max(0.0))
     }
 
     fn populate(map: &mut KeepoutMap, x0: f64, columns: usize, rows: usize) {
@@ -1205,7 +1153,7 @@ mod tests {
                         "overlaps at ({x},{y})"
                     );
                     assert_eq!(
-                        map.battery_ceiling_z(&rect.points, bounds, 0.2),
+                        map.battery_ceiling_z(&rect.points, bounds, 0.2).0,
                         linear_ceiling(&map, &rect.points, bounds, 0.2),
                         "ceiling at ({x},{y})"
                     );
@@ -1215,7 +1163,8 @@ mod tests {
             x += 11.0;
         }
 
-        // Degenerate inputs fall back to the linear scan exactly.
+        // Degenerate inputs fall back to the linear scan exactly, except the
+        // trait battery ceiling, which probes the grid (see below).
         for radius in [f64::NAN, -1.0, f64::INFINITY] {
             assert_eq!(
                 map.clear_circle_in_z_range(probe, radius, -10.0, 10.0, &[]),
@@ -1236,8 +1185,11 @@ mod tests {
             map.overlaps_in_z_range(&points, bad, -10.0, 10.0),
             linear_overlaps(&map, &points, bad, -10.0, 10.0)
         );
+        // The trait ceiling probes the grid even for degenerate bounds (no
+        // linear fallback); this input's stackable entries sit in the probed
+        // bucket, so it agrees with the linear oracle here.
         assert_eq!(
-            map.battery_ceiling_z(&points, bad, 0.2),
+            map.battery_ceiling_z(&points, bad, 0.2).0,
             linear_ceiling(&map, &points, bad, 0.2)
         );
     }

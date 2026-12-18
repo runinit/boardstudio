@@ -1,5 +1,6 @@
 use crate::case::readers::MountDetail;
 use crate::geometry2d::{inside_outline, overlaps, points_bounds};
+use crate::mechanical::battery_fit::BatteryObstacleQuery;
 use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap, edge_distance};
 use crate::model::*;
 use crate::test_support::{
@@ -266,6 +267,7 @@ fn mounts_and_batteries_avoid_only_obstacles_in_their_z_slice() {
             let env = crate::mechanical::part_geometry::battery_keepout(&cell, config.clearance);
             assert!(
                 map.battery_ceiling_z(&env, points_bounds(&env), config.clearance)
+                    .0
                     <= -3.6 - config.clearance + 1e-9
             );
         }
@@ -765,11 +767,14 @@ fn automatic_battery_uses_free_underside_between_dense_switches() {
     let stacked_env =
         crate::mechanical::part_geometry::battery_keepout(&stacked, full_config.clearance);
     assert!(
-        full_map.battery_ceiling_z(
-            &stacked_env,
-            points_bounds(&stacked_env),
-            full_config.clearance
-        ) < -full_config.pcb_thickness - 2.0,
+        full_map
+            .battery_ceiling_z(
+                &stacked_env,
+                points_bounds(&stacked_env),
+                full_config.clearance
+            )
+            .0
+            < -full_config.pcb_thickness - 2.0,
         "stacked battery must drop below soldered switch pins"
     );
 

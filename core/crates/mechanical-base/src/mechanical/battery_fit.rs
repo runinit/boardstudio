@@ -1,7 +1,7 @@
 //! Candidate evaluation in board coordinates. The caller owns the spatial index and draft peers.
 use super::{
     battery::*,
-    datums::{DatumSolveInput, EnclosureDatums, gasket_bottom_thickness},
+    datums::{DatumSolveInput, EnclosureDatums, effective_gasket_travel, gasket_bottom_thickness},
     dfm,
     keepouts::{Keepout, KeepoutKind, KeepoutMap},
     rules::{GasketFoam, GasketSettings, GasketSpec},
@@ -65,6 +65,9 @@ pub trait BatteryObstacleQuery {
         bounds: (Vec2, Vec2),
         visit: &mut ObstaclePurposeVisitor<'_>,
     );
+    /// Highest Z at which a battery covering `points` can sit: `pcb_bottom`
+    /// when clear of stackable underside features, else below the lowest
+    /// overlapping one with a `clearance` air gap, plus what limited it.
     fn battery_ceiling_z(
         &self,
         points: &[Vec2],
@@ -1230,6 +1233,23 @@ fn check_access(
     }
 }
 
+/// Under-PCB unknown-obstacle Z range for a cell of `battery_height_mm`:
+/// from the lowest known floor datum minus the gasket-adjusted cell height
+/// up to the PCB bottom. Shared by the fit solve and the placement search so
+/// both screen the same unknown-obstacle band.
+pub fn under_pcb_unknown_range(ctx: &BatteryFitContext<'_>, battery_height_mm: f64) -> (f64, f64) {
+    let c = ctx.config;
+    let (down, _, tol) = effective_gasket_travel(c);
+    let gasket_clear = down + tol;
+    let effective_h = battery_height_mm + gasket_clear;
+    let under_pcb_lo = ctx
+        .nominal_floor_z
+        .min(ctx.occupied_floor_z)
+        .min(-c.pcb_thickness - c.bottom_foam_thickness)
+        - effective_h;
+    (under_pcb_lo, -c.pcb_thickness)
+}
+
 /// Pass None for the battery-free assembly. The candidate is independent of
 /// the saved cell, so moving it never requires cloning the project.
 pub fn solve_battery_fit(
@@ -1450,16 +1470,7 @@ pub fn solve_battery_fit(
     );
     if let Some(b) = cell {
         let keepout_bounds = points_bounds(&keepout_polygon);
-        let gasket_clear = c.architecture.gasket_compression().map_or(0.0, |comp| {
-            comp.downward_travel_mm.max(0.0) + comp.tolerance_mm.max(0.0)
-        });
-        let effective_h = b.size.z + gasket_clear;
-        let under_pcb_lo = ctx
-            .nominal_floor_z
-            .min(ctx.occupied_floor_z)
-            .min(-c.pcb_thickness - c.bottom_foam_thickness)
-            - effective_h;
-        let under_pcb_range = (under_pcb_lo, -c.pcb_thickness);
+        let under_pcb_range = under_pcb_unknown_range(ctx, b.size.z);
         for (owner_id, kind, reason) in query.unknown_obstacles_in_ranges(
             &keepout_polygon,
             keepout_bounds,
@@ -2655,5 +2666,90 @@ mod tests {
         let (plain_ceiling, _) =
             BatteryObstacleQuery::battery_ceiling_z(&map, &area, bounds, c.clearance);
         assert!(plain_ceiling < map.pcb_bottom());
+    }
+
+    #[test]
+    fn trait_ceiling_skips_mount_circles_and_picks_lowest_stackable() {
+        let mut c = rigid_configuration("board");
+        // mount-1 overlaps the socket span; mount-2 stands alone so one query
+        // hits a mount circle with no stackable feature beneath it.
+        for (id, at) in [
+            ("mount-1", Vec2 { x: 37., y: 23. }),
+            ("mount-2", Vec2 { x: 60., y: 40. }),
+        ] {
+            c.mounts.push(Mount {
+                id: id.into(),
+                at,
+                kind: MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(5.0),
+                height: Some(4.0),
+            });
+        }
+        let mut map = KeepoutMap::from_configuration(&c);
+        map.add_with_z(
+            "sw-socket",
+            KeepoutKind::HotswapSocket,
+            rectangle(30., 16., 44., 30.).points,
+            (-3.6, -1.6),
+        );
+        map.add_with_z(
+            "sw-pin",
+            KeepoutKind::SwitchPin,
+            rectangle(33., 19., 41., 27.).points,
+            (-4.1, -1.6),
+        );
+        map.add_with_z(
+            "housing",
+            KeepoutKind::SwitchHousing,
+            rectangle(30., 16., 44., 30.).points,
+            (-1.6, 5.0),
+        );
+        let pcb = map.pcb_bottom();
+        let clearance = 0.25;
+        // (name, query rect, expected ceiling): mount circles never limit
+        // the ceiling even when they overlap the query; the lowest
+        // overlapping stackable Z does.
+        let cases = [
+            (
+                "socket-pin-mount",
+                rectangle(31.5, 17.5, 43.5, 29.5),
+                -4.1 - clearance,
+            ),
+            (
+                "socket-only",
+                rectangle(30.5, 16.5, 32.5, 29.5),
+                -3.6 - clearance,
+            ),
+            ("clear", rectangle(48.5, 44.5, 56.5, 52.5), pcb),
+            ("mount-circle-only", rectangle(58.5, 38.5, 61.5, 41.5), pcb),
+        ];
+        for (name, rect, expected) in cases {
+            let bounds = points_bounds(&rect.points);
+            let (trait_ceiling, limits) =
+                BatteryObstacleQuery::battery_ceiling_z(&map, &rect.points, bounds, clearance);
+            assert_eq!(trait_ceiling, expected, "{name}");
+            if expected < pcb {
+                assert_eq!(limits.len(), 1, "{name}");
+                assert_eq!(limits[0].z_bottom_mm, expected + clearance, "{name}");
+            } else {
+                assert!(limits.is_empty(), "{name}");
+            }
+        }
+        let stacked = rectangle(31.5, 17.5, 43.5, 29.5);
+        let (_, limits) = BatteryObstacleQuery::battery_ceiling_z(
+            &map,
+            &stacked.points,
+            points_bounds(&stacked.points),
+            clearance,
+        );
+        assert_eq!(
+            limits,
+            [LimitingObstacle {
+                owner_id: "sw-pin".into(),
+                kind: KeepoutKind::SwitchPin,
+                z_bottom_mm: -4.1,
+            }]
+        );
     }
 }
