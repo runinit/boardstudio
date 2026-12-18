@@ -36,33 +36,6 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArchitectureKind {
-    Tray,
-    Rigid,
-    Gasket,
-    TopMount,
-    BottomMount,
-    IntegratedPlate,
-    Sandwich,
-    TwoPiece,
-}
-
-#[cfg(test)]
-pub(crate) fn architecture_kind(architecture: &EnclosureArchitecture) -> ArchitectureKind {
-    match architecture {
-        EnclosureArchitecture::Tray { .. } => ArchitectureKind::Tray,
-        EnclosureArchitecture::Rigid { .. } => ArchitectureKind::Rigid,
-        EnclosureArchitecture::Gasket { .. } => ArchitectureKind::Gasket,
-        EnclosureArchitecture::TopMount { .. } => ArchitectureKind::TopMount,
-        EnclosureArchitecture::BottomMount { .. } => ArchitectureKind::BottomMount,
-        EnclosureArchitecture::IntegratedPlate { .. } => ArchitectureKind::IntegratedPlate,
-        EnclosureArchitecture::Sandwich { .. } => ArchitectureKind::Sandwich,
-        EnclosureArchitecture::TwoPiece { .. } => ArchitectureKind::TwoPiece,
-    }
-}
-
 pub(crate) fn default_two_piece() -> TwoPieceSpec {
     TwoPieceSpec {
         bezel_top_height: 8.0,
@@ -155,44 +128,6 @@ pub(crate) fn default_sandwich() -> EnclosureArchitecture {
     }
 }
 
-/// Test-only presets per kind; production paths use [`default_tray`],
-/// [`default_gasket`] and the `with_*` axis helpers.
-#[cfg(test)]
-pub(crate) fn default_architecture(kind: ArchitectureKind) -> EnclosureArchitecture {
-    use ArchitectureKind::*;
-    match kind {
-        Tray => default_tray(),
-        Rigid => default_rigid(),
-        Gasket => default_gasket(),
-        TopMount => EnclosureArchitecture::TopMount {
-            two_piece: default_two_piece(),
-        },
-        BottomMount => EnclosureArchitecture::BottomMount {
-            two_piece: default_two_piece(),
-        },
-        IntegratedPlate => EnclosureArchitecture::IntegratedPlate {
-            two_piece: default_two_piece(),
-        },
-        Sandwich => default_sandwich(),
-        TwoPiece => EnclosureArchitecture::TwoPiece {
-            spec: default_two_piece(),
-        },
-    }
-}
-
-/// Switch to `kind`, keeping the current nested specs when the kind matches
-/// and supplying valid defaults otherwise.
-#[cfg(test)]
-pub(crate) fn switch_architecture_kind(
-    current: &EnclosureArchitecture,
-    kind: ArchitectureKind,
-) -> EnclosureArchitecture {
-    if architecture_kind(current) == kind {
-        return current.clone();
-    }
-    default_architecture(kind)
-}
-
 /// The nested two-piece spec for the four data-carrying two-piece variants.
 pub(crate) fn two_piece_of(architecture: &EnclosureArchitecture) -> Option<TwoPieceSpec> {
     match architecture {
@@ -201,37 +136,6 @@ pub(crate) fn two_piece_of(architecture: &EnclosureArchitecture) -> Option<TwoPi
         | EnclosureArchitecture::IntegratedPlate { two_piece } => Some(two_piece.clone()),
         EnclosureArchitecture::TwoPiece { spec } => Some(spec.clone()),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn with_two_piece(
-    architecture: &EnclosureArchitecture,
-    spec: TwoPieceSpec,
-) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::TopMount { .. } => {
-            EnclosureArchitecture::TopMount { two_piece: spec }
-        }
-        EnclosureArchitecture::BottomMount { .. } => {
-            EnclosureArchitecture::BottomMount { two_piece: spec }
-        }
-        EnclosureArchitecture::IntegratedPlate { .. } => {
-            EnclosureArchitecture::IntegratedPlate { two_piece: spec }
-        }
-        EnclosureArchitecture::TwoPiece { .. } => EnclosureArchitecture::TwoPiece { spec },
-        other => other.clone(),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn with_stack_layers(
-    architecture: &EnclosureArchitecture,
-    layers: Vec<StackLayerSpec>,
-) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::Sandwich { .. } => EnclosureArchitecture::Sandwich { layers },
-        other => other.clone(),
     }
 }
 
@@ -1253,5 +1157,71 @@ pub(crate) fn ConstructionEditor(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod commit_tests {
+    use super::*;
+    use crate::test_support::capture_sender;
+
+    #[test]
+    fn two_piece_commits_store_values_verbatim_and_validate() {
+        let arch = EnclosureArchitecture::TwoPiece {
+            spec: default_two_piece(),
+        };
+        let (dom, send, mut request) = capture_sender();
+        let edited = dom.in_runtime(|| {
+            let mut commit = two_piece_commit(send, &arch, |spec, v| spec.bezel_margin = v);
+            commit(3.0);
+            request.write().take().expect("one request").edit
+        });
+        let MechanicalSettingsPatch::SetArchitecture(next) = edited else {
+            panic!("two-piece commit keeps its kind");
+        };
+        assert_eq!(two_piece_of(&next).unwrap().bezel_margin, 3.0);
+        // Margin and overhang accept any typed value verbatim; geometry clamps
+        // the *effective* overhang and reports it, the stored number is kept.
+        let widened = dom.in_runtime(|| {
+            let mut commit = two_piece_commit(send, &next, |spec, v| spec.bezel_margin = v);
+            commit(25.0);
+            request.write().take().expect("one request").edit
+        });
+        let MechanicalSettingsPatch::SetArchitecture(wide_arch) = widened else {
+            panic!("two-piece commit keeps its kind");
+        };
+        let final_edit = dom.in_runtime(|| {
+            let mut commit = two_piece_commit(send, &wide_arch, |spec, v| spec.bezel_overhang = v);
+            commit(42.0);
+            request.write().take().expect("one request").edit
+        });
+        let MechanicalSettingsPatch::SetArchitecture(final_arch) = final_edit else {
+            panic!("two-piece commit keeps its kind");
+        };
+        let stored = two_piece_of(&final_arch).unwrap();
+        assert_eq!((stored.bezel_margin, stored.bezel_overhang), (25.0, 42.0));
+        stored
+            .validate()
+            .expect("wide margin and overhang are valid");
+    }
+
+    #[test]
+    fn sandwich_layer_commits_retag_one_layer_by_id() {
+        let arch = default_sandwich();
+        let (dom, send, mut request) = capture_sender();
+        let edited = dom.in_runtime(|| {
+            let mut commit =
+                layer_field_commit(send, &arch, "bottom", |entry, kind| entry.kind = kind);
+            commit(StackLayerKind::Diffuser);
+            request.write().take().expect("one request").edit
+        });
+        let MechanicalSettingsPatch::SetArchitecture(EnclosureArchitecture::Sandwich { layers }) =
+            edited
+        else {
+            panic!("sandwich commit keeps its kind");
+        };
+        assert_eq!(layers[0].kind, StackLayerKind::Diffuser);
+        assert_eq!(layers[1].kind, StackLayerKind::OpenMidFrame);
     }
 }

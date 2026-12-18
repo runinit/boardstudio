@@ -439,6 +439,29 @@ pub(crate) fn use_test_sender() -> Sender {
     }
 }
 
+/// A mounted [`Sender`] that captures each submitted [`MechanicalSettingsRequest`]
+/// so local commit-path tests can drive production `*_commit` closures.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn capture_sender() -> (
+    VirtualDom,
+    Sender,
+    Signal<Option<MechanicalSettingsRequest>>,
+) {
+    let owner = ScopedOwner::new(test_sender_scope(), SnapshotToken(0), 1);
+    let (dom, _) = mount_section(None, owner, |owner| {
+        let mut request = use_signal(|| None);
+        let send = Sender {
+            identity: use_signal(|| owner).into(),
+            on_request: use_callback(move |req| request.set(Some(req))),
+        };
+        use_context_provider(|| (send, request));
+        rsx! {}
+    });
+    let (send, request): (Sender, Signal<Option<MechanicalSettingsRequest>>) =
+        dom.runtime().consume_context(ScopeId::APP).unwrap();
+    (dom, send, request)
+}
+
 pub(crate) fn placement_test_doc() -> ProjectDoc {
     let mut mech = default_mech_config("board");
     mech.mounts = vec![

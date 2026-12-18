@@ -90,28 +90,46 @@ fn a_saved_gasket_anchor_is_user_placed_with_its_measured_size() {
 }
 
 #[test]
-fn architecture_kind_switching_preserves_nested_specs() {
+fn construction_transitions_preserve_nested_specs_and_validate_every_kind() {
     use super::architecture::*;
     use super::gasket::with_gasket_style;
     use crate::test_support::gasket_architecture;
     use boardstudio_model::model::{
         CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
-        StackLayerKind,
     };
-    for kind in [
-        ArchitectureKind::Tray,
-        ArchitectureKind::Rigid,
-        ArchitectureKind::Gasket,
-        ArchitectureKind::TopMount,
-        ArchitectureKind::BottomMount,
-        ArchitectureKind::IntegratedPlate,
-        ArchitectureKind::Sandwich,
-        ArchitectureKind::TwoPiece,
+    // Every kind is reachable through the production axis transitions and validates.
+    let tray = default_tray();
+    let top = with_mount_style(&tray, MountStyle::TopMount);
+    let bottom = with_mount_style(&tray, MountStyle::BottomMount);
+    let clamped = with_mount_style(&tray, MountStyle::TwoPiece);
+    for architecture in [
+        tray.clone(),
+        default_rigid(),
+        default_gasket(),
+        top.clone(),
+        bottom.clone(),
+        with_plate_design(&top, PlateDesign::Integrated),
+        with_case_style(&tray, CaseStyle::Sandwich),
+        clamped.clone(),
     ] {
-        let architecture = default_architecture(kind);
-        assert_eq!(architecture_kind(&architecture), kind);
         architecture.validate().expect("valid default");
     }
+    assert_eq!(
+        construction_axes(&bottom),
+        (
+            CaseStyle::TwoPiece,
+            MountStyle::BottomMount,
+            PlateDesign::Separate
+        )
+    );
+    assert_eq!(
+        construction_axes(&clamped),
+        (
+            CaseStyle::TwoPiece,
+            MountStyle::TwoPiece,
+            PlateDesign::Separate
+        )
+    );
     let custom = gasket_architecture(
         GasketStyle::Tadpole,
         GasketCarrier::Plate,
@@ -119,31 +137,15 @@ fn architecture_kind_switching_preserves_nested_specs() {
         CaseClosureSpec::default_screws(),
     );
     assert_eq!(
-        switch_architecture_kind(&custom, ArchitectureKind::Gasket),
+        with_mount_style(&custom, MountStyle::Gasket),
         custom.clone(),
         "same-kind switches keep nested specs"
     );
     assert_eq!(
-        switch_architecture_kind(&custom, ArchitectureKind::Tray),
-        default_architecture(ArchitectureKind::Tray),
+        with_case_style(&custom, CaseStyle::Tray),
+        default_tray(),
         "cross-kind switches reset to defaults"
     );
-    let two_piece = default_architecture(ArchitectureKind::TwoPiece);
-    let mut spec = two_piece_of(&two_piece).unwrap();
-    spec.bezel_margin = 3.0;
-    let edited = with_two_piece(&two_piece, spec);
-    assert_eq!(two_piece_of(&edited).unwrap().bezel_margin, 3.0);
-    // Margin and overhang accept any typed value verbatim; geometry clamps
-    // the *effective* overhang and reports it, the stored number is kept.
-    let mut wide = two_piece_of(&two_piece).unwrap();
-    wide.bezel_margin = 25.0;
-    wide.bezel_overhang = 42.0;
-    let wide_edited = with_two_piece(&two_piece, wide);
-    let stored = two_piece_of(&wide_edited).unwrap();
-    assert_eq!((stored.bezel_margin, stored.bezel_overhang), (25.0, 42.0));
-    stored
-        .validate()
-        .expect("wide margin and overhang are valid");
     assert_eq!(two_piece_of(&custom), None);
     let restyled = with_gasket_style(&custom, GasketStyle::ORing);
     assert!(matches!(
@@ -153,7 +155,7 @@ fn architecture_kind_switching_preserves_nested_specs() {
             ..
         }
     ));
-    let sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let sandwich = default_sandwich();
     let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
         panic!("sandwich default carries layers");
     };
@@ -169,13 +171,6 @@ fn architecture_kind_switching_preserves_nested_specs() {
     );
     assert_eq!(moved[0].id, "layer-2");
     assert_eq!(moved[1].id, "layer-1");
-    let mut relayered = layers.clone();
-    relayered[0].kind = StackLayerKind::Diffuser;
-    let EnclosureArchitecture::Sandwich { layers: back } = &with_stack_layers(&sandwich, relayered)
-    else {
-        panic!("sandwich keeps its kind");
-    };
-    assert_eq!(back[0].kind, StackLayerKind::Diffuser);
 }
 
 #[test]
@@ -284,35 +279,43 @@ fn attachment_port_options_list_part_ports_and_the_daughterboard_corridor() {
 }
 
 #[test]
-fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
-    use super::gasket::*;
+fn gasket_carrier_and_plate_transitions_coerce_unsupported_combinations() {
+    use super::architecture::{PlateDesign, with_plate_design};
+    use super::gasket::with_carrier;
     use crate::test_support::gasket_architecture;
     use boardstudio_model::model::{
         CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
     };
-    let pcb_styles: Vec<_> = gasket_options(GasketCarrier::Pcb)
-        .into_iter()
-        .map(|(style, _)| style)
-        .collect();
-    assert!(!pcb_styles.contains(&GasketStyle::Tadpole));
-    assert!(!pcb_styles.contains(&GasketStyle::LeafSpring));
-    assert!(pcb_styles.contains(&GasketStyle::PoronStrip));
-
-    let plate_poron_modes: Vec<_> =
-        plate_mode_options(GasketCarrier::Plate, GasketStyle::PoronStrip)
-            .into_iter()
-            .map(|(mode, _)| mode)
-            .collect();
-    assert_eq!(plate_poron_modes, vec![PlateMode::Plated]);
-
-    let plate_oring_modes: Vec<_> = plate_mode_options(GasketCarrier::Plate, GasketStyle::ORing)
-        .into_iter()
-        .map(|(mode, _)| mode)
-        .collect();
-    assert_eq!(
-        plate_oring_modes,
-        vec![PlateMode::Plated, PlateMode::Plateless]
+    // O-ring is the one plate-carried style a plateless build keeps; Poron on a
+    // plate coerces the carrier to the PCB instead (pinned in
+    // `construction_axes_and_transitions_cover_all_five_recipes_and_variants`).
+    let plate_oring = gasket_architecture(
+        GasketStyle::ORing,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
     );
+    let plateless_oring = with_plate_design(&plate_oring, PlateDesign::Plateless);
+    let EnclosureArchitecture::Gasket {
+        style,
+        carrier,
+        plate_mode,
+        ..
+    } = &plateless_oring
+    else {
+        panic!("expected gasket");
+    };
+    assert_eq!(
+        (*style, *carrier, *plate_mode),
+        (
+            GasketStyle::ORing,
+            GasketCarrier::Plate,
+            PlateMode::Plateless
+        )
+    );
+    plateless_oring
+        .validate()
+        .expect("plate O-ring may go plateless");
 
     // Switching from Plate+Tadpole to PCB coerces style to PoronStrip.
     let plate_tadpole = gasket_architecture(
@@ -354,7 +357,7 @@ fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
 
 #[test]
 fn gasket_axis_edits_keep_the_untouched_axes_stable() {
-    use super::architecture::default_tray;
+    use super::architecture::{PlateDesign, default_tray, with_plate_design};
     use super::gasket::*;
     use crate::test_support::gasket_architecture;
     use boardstudio_model::model::{
@@ -392,16 +395,33 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
     assert_eq!(closure, &CaseClosureSpec::default_screws());
     let back = with_carrier(&pcb, GasketCarrier::Plate);
     assert_eq!(back, start);
-    // Plate mode and style transitions are equally orthogonal.
-    let plateless = with_plate_mode(&start, PlateMode::Plateless);
-    assert!(matches!(
-        plateless,
-        EnclosureArchitecture::Gasket {
-            plate_mode: PlateMode::Plateless,
-            carrier: GasketCarrier::Plate,
-            ..
-        }
-    ));
+    // Going plateless coerces the carrier to the PCB (Poron on a plate stays
+    // plated) while style, compression, and closure stay stable.
+    let plateless = with_plate_design(&start, PlateDesign::Plateless);
+    let EnclosureArchitecture::Gasket {
+        style,
+        carrier,
+        plate_mode,
+        compression,
+        closure,
+        ..
+    } = &plateless
+    else {
+        panic!("plate transition keeps the gasket kind");
+    };
+    assert_eq!(
+        (*style, *carrier, *plate_mode),
+        (
+            GasketStyle::PoronStrip,
+            GasketCarrier::Pcb,
+            PlateMode::Plateless
+        )
+    );
+    assert_eq!(compression, &GasketCompressionSpec::poron_default());
+    assert_eq!(closure, &CaseClosureSpec::default_screws());
+    plateless
+        .validate()
+        .expect("coerced plateless build is valid");
     let sock = with_gasket_style(&start, GasketStyle::GasketSock);
     assert!(matches!(
         sock,
@@ -416,21 +436,6 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
         with_carrier(&default_tray(), GasketCarrier::Pcb),
         default_tray()
     );
-    // Compression edits preserve the other axes too.
-    let mut thickened = GasketCompressionSpec::poron_default();
-    thickened.free_thickness_mm = 3.0;
-    let edited = with_compression(&start, thickened.clone());
-    assert!(matches!(
-        edited,
-        EnclosureArchitecture::Gasket {
-            carrier: GasketCarrier::Plate,
-            ..
-        }
-    ));
-    let EnclosureArchitecture::Gasket { compression, .. } = &edited else {
-        panic!("expected gasket");
-    };
-    assert_eq!(compression, &thickened);
 }
 
 #[test]
@@ -925,10 +930,7 @@ mod render_tests {
             // Unsupported flat bottom (Sandwich): hidden when false, stays toggleable with warning hint when true.
             for (enabled, expect_toggle) in [(false, false), (true, true)] {
                 let mut sw_mech = default_mech_config("board");
-                sw_mech.architecture =
-                    crate::mechanical_settings::architecture::default_architecture(
-                        crate::mechanical_settings::architecture::ArchitectureKind::Sandwich,
-                    );
+                sw_mech.architecture = crate::mechanical_settings::architecture::default_sandwich();
                 sw_mech.battery = Some(MechanicalBattery {
                     recess_in_floor: enabled,
                     ..manual_battery(
@@ -1881,158 +1883,9 @@ fn stale_board_scope_request_is_rejected_without_mutating_the_document() {
     assert_eq!(after.document.mechanical, None);
 }
 
-#[test]
-fn gasket_tab_preview_summary_formats_mirrored_single_and_multi_region_counts() {
-    use super::architecture::{dependent_change_summary, has_dependent_side_effects};
-    use boardstudio_core_mechanical::mechanical::MechanicalEditDisposition;
-    use boardstudio_core_mechanical::mechanical::edit::{
-        GasketTabRegionSummary, MechanicalDependentChange, MechanicalEditPreview,
-    };
-    use boardstudio_model::model::EnclosureArchitecture;
-
-    let pcb_arch = EnclosureArchitecture::floating_pcb_gasket_default();
-    let plate_arch = EnclosureArchitecture::plate_tab_gasket_default();
-    let eight_ids: Vec<String> = (0..8).map(|i| format!("tab-{i}")).collect();
-    let four_ids: Vec<String> = (0..4).map(|i| format!("tab-{i}")).collect();
-    let mirrored_regions = vec![
-        GasketTabRegionSummary {
-            region_id: "left".into(),
-            label: "Left".into(),
-            authored_count: 4,
-            mirrored_count: 0,
-            mirrored_from: None,
-        },
-        GasketTabRegionSummary {
-            region_id: "right".into(),
-            label: "Right".into(),
-            authored_count: 0,
-            mirrored_count: 4,
-            mirrored_from: Some("left".into()),
-        },
-    ];
-    let single_regions = vec![GasketTabRegionSummary {
-        region_id: "layout".into(),
-        label: "Main".into(),
-        authored_count: 4,
-        mirrored_count: 0,
-        mirrored_from: None,
-    }];
-    let multi_regions = vec![
-        GasketTabRegionSummary {
-            region_id: "outline-0".into(),
-            label: "outline-0".into(),
-            authored_count: 4,
-            mirrored_count: 0,
-            mirrored_from: None,
-        },
-        GasketTabRegionSummary {
-            region_id: "outline-1".into(),
-            label: "outline-1".into(),
-            authored_count: 4,
-            mirrored_count: 0,
-            mirrored_from: None,
-        },
-    ];
-
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::AutoPlacedGasketTabs {
-                part_ids: eight_ids.clone(),
-                regions: mirrored_regions.clone(),
-            },
-            &pcb_arch,
-        ),
-        "Auto-places 8 PCB gasket tabs (4 on Left, 4 mirrored on Right) on board edges"
-    );
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::RemovedAutoGasketTabs {
-                part_ids: eight_ids.clone(),
-                regions: mirrored_regions,
-            },
-            &plate_arch,
-        ),
-        "Removes 8 auto-placed PCB gasket tabs (4 on Left, 4 mirrored on Right); hand-placed tabs are kept."
-    );
-
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::AutoPlacedGasketTabs {
-                part_ids: four_ids.clone(),
-                regions: single_regions.clone(),
-            },
-            &pcb_arch,
-        ),
-        "Auto-places 4 PCB gasket tabs (4 on Main) on board edges"
-    );
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::RemovedAutoGasketTabs {
-                part_ids: four_ids,
-                regions: single_regions,
-            },
-            &plate_arch,
-        ),
-        "Removes 4 auto-placed PCB gasket tabs (4 on Main); hand-placed tabs are kept."
-    );
-
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::AutoPlacedGasketTabs {
-                part_ids: eight_ids.clone(),
-                regions: multi_regions.clone(),
-            },
-            &pcb_arch,
-        ),
-        "Auto-places 8 PCB gasket tabs (4 on outline-0, 4 on outline-1) on board edges"
-    );
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::RemovedAutoGasketTabs {
-                part_ids: eight_ids,
-                regions: multi_regions,
-            },
-            &plate_arch,
-        ),
-        "Removes 8 auto-placed PCB gasket tabs (4 on outline-0, 4 on outline-1); hand-placed tabs are kept."
-    );
-
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::AutoPlacedGasketTabs {
-                part_ids: vec!["tab-0".into()],
-                regions: Vec::new(),
-            },
-            &pcb_arch,
-        ),
-        "Auto-places 1 PCB gasket tab on board edges"
-    );
-    assert_eq!(
-        dependent_change_summary(
-            &MechanicalDependentChange::RemovedAutoGasketTabs {
-                part_ids: vec!["tab-0".into()],
-                regions: Vec::new(),
-            },
-            &plate_arch,
-        ),
-        "Removes 1 auto-placed PCB gasket tab; hand-placed tabs are kept."
-    );
-
-    let removed_only_preview = MechanicalEditPreview {
-        base_revision: 1,
-        disposition: MechanicalEditDisposition::Changed,
-        changed_ids: vec!["board".into()],
-        dependent_changes: vec![MechanicalDependentChange::RemovedAutoGasketTabs {
-            part_ids: vec!["tab-0".into()],
-            regions: Vec::new(),
-        }],
-    };
-    assert!(has_dependent_side_effects(&removed_only_preview));
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal() {
+fn gasket_tab_preview_reports_per_half_and_singular_summaries_and_opens_preview_for_removal() {
     use super::architecture::{
         ConstructionDraft, dependent_change_summary, draft_patch, has_dependent_side_effects,
         preview_construction_patch,
@@ -2260,6 +2113,47 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
         }),
         "expected non-mirrored multi-region removal summary, got {multi_remove:?}"
     );
+
+    // Singular and region-free summaries keep their exact singular wording
+    // (transferred from the retired synthetic formatting test).
+    {
+        use boardstudio_core_mechanical::mechanical::MechanicalEditDisposition;
+        use boardstudio_core_mechanical::mechanical::edit::{
+            MechanicalDependentChange, MechanicalEditPreview,
+        };
+        let pcb_arch = EnclosureArchitecture::floating_pcb_gasket_default();
+        let plate_arch = EnclosureArchitecture::plate_tab_gasket_default();
+        assert_eq!(
+            dependent_change_summary(
+                &MechanicalDependentChange::AutoPlacedGasketTabs {
+                    part_ids: vec!["tab-0".into()],
+                    regions: Vec::new(),
+                },
+                &pcb_arch,
+            ),
+            "Auto-places 1 PCB gasket tab on board edges"
+        );
+        assert_eq!(
+            dependent_change_summary(
+                &MechanicalDependentChange::RemovedAutoGasketTabs {
+                    part_ids: vec!["tab-0".into()],
+                    regions: Vec::new(),
+                },
+                &plate_arch,
+            ),
+            "Removes 1 auto-placed PCB gasket tab; hand-placed tabs are kept."
+        );
+        let removed_only_preview = MechanicalEditPreview {
+            base_revision: 1,
+            disposition: MechanicalEditDisposition::Changed,
+            changed_ids: vec!["board".into()],
+            dependent_changes: vec![MechanicalDependentChange::RemovedAutoGasketTabs {
+                part_ids: vec!["tab-0".into()],
+                regions: Vec::new(),
+            }],
+        };
+        assert!(has_dependent_side_effects(&removed_only_preview));
+    }
 }
 
 /// Resolve the empty 80x60 board and accepted assembly used to seed placement drafts.
@@ -3150,12 +3044,10 @@ fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_ap
 
 #[test]
 fn default_sandwich_clears_pcb_and_has_upper_bezel() {
-    use super::architecture::{ArchitectureKind, default_architecture};
+    use super::architecture::default_sandwich;
     use boardstudio_model::model::{EnclosureArchitecture, StackLayerKind};
 
-    let EnclosureArchitecture::Sandwich { layers } =
-        default_architecture(ArchitectureKind::Sandwich)
-    else {
+    let EnclosureArchitecture::Sandwich { layers } = default_sandwich() else {
         panic!("expected sandwich preset");
     };
     assert_eq!(layers.len(), 4);
@@ -3518,7 +3410,7 @@ fn battery_evaluation(fit: Option<BatteryFitResult>) -> PlacementEvaluation {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich_layers() {
-    use super::architecture::{ArchitectureKind, default_architecture};
+    use super::architecture::{default_rigid, default_sandwich};
     use crate::placement_types::PlacementStaleReason;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
         BatteryBlockReason, BatteryFitFinding, BatteryObstacleHit, LimitingObstacle,
@@ -3535,7 +3427,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         ("sw2".into(), "SW2".into()),
         ("u1".into(), "U1".into()),
     ]);
-    let rigid = default_architecture(ArchitectureKind::Rigid);
+    let rigid = default_rigid();
     let project = |fit,
                    height,
                    architecture: &EnclosureArchitecture,
@@ -3809,7 +3701,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     assert_eq!(fallback_summary.detail_lines, ["U1 body overlaps battery"]);
 
     // 5. Sandwich fixed-stack conflict with verified spacer suggestion (never mutates layers)
-    let sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let sandwich = default_sandwich();
     let sandwich_before = sandwich.clone();
     let mut sandwich_fit = base_fit.clone();
     sandwich_fit.findings = vec![BatteryFitFinding {
@@ -3852,13 +3744,13 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
 
 #[test]
 fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
-    use super::architecture::{ArchitectureKind, default_architecture};
+    use super::architecture::default_sandwich;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
         BatteryBlockReason, BatteryFitFinding, SandwichSpacerSuggestion,
     };
     use boardstudio_model::model::EnclosureArchitecture;
     let (draft, base_fit) = battery_summary_fixture((-7.6, -1.6), 0.0);
-    let sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let sandwich = default_sandwich();
     let project = |architecture: &EnclosureArchitecture, reason, additional_mm| {
         let mut fit = base_fit.clone();
         fit.findings.push(BatteryFitFinding {
@@ -3895,7 +3787,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     }
 
     // L1 target thickness precision: 11.04 + 0.1 = 11.14 must never round down to 11.1 mm.
-    let mut precision_sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let mut precision_sandwich = default_sandwich();
     let EnclosureArchitecture::Sandwich { layers } = &mut precision_sandwich else {
         panic!("expected sandwich");
     };
@@ -3928,7 +3820,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     );
 
     // L1 midpoint tie: 11.05 + 0.2 = 11.25 mm must not display as 11.2 mm.
-    let mut midpoint_sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let mut midpoint_sandwich = default_sandwich();
     let EnclosureArchitecture::Sandwich { layers } = &mut midpoint_sandwich else {
         panic!("expected sandwich");
     };

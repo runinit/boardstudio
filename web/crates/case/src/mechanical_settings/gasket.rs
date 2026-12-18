@@ -192,36 +192,6 @@ fn closure_commit<V: 'static>(
     })
 }
 
-#[cfg(test)]
-pub(crate) fn plate_mode_options(
-    carrier: GasketCarrier,
-    style: GasketStyle,
-) -> Vec<(PlateMode, String)> {
-    [
-        (PlateMode::Plated, "Plated"),
-        (PlateMode::Plateless, "Plateless"),
-    ]
-    .into_iter()
-    .filter(|(mode, _)| EnclosureArchitecture::gasket_plate_mode_supported(*mode, carrier, style))
-    .map(|(mode, label)| (mode, label.into()))
-    .collect()
-}
-
-#[cfg(test)]
-pub(crate) fn gasket_options(carrier: GasketCarrier) -> Vec<(GasketStyle, String)> {
-    [
-        (GasketStyle::PoronStrip, "Poron strip"),
-        (GasketStyle::GasketSock, "Gasket sock"),
-        (GasketStyle::Tadpole, "Tadpole"),
-        (GasketStyle::ORing, "O-ring"),
-        (GasketStyle::LeafSpring, "Leaf spring"),
-    ]
-    .into_iter()
-    .filter(|(style, _)| EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier))
-    .map(|(style, label)| (style, label.into()))
-    .collect()
-}
-
 /// "Carrier · style" label for the build summary.
 pub(crate) fn gasket_summary(carrier: GasketCarrier, style: GasketStyle) -> String {
     let carrier = match carrier {
@@ -314,38 +284,6 @@ pub(crate) fn with_carrier(
         if !EnclosureArchitecture::gasket_plate_mode_supported(*plate_mode, carrier, *style) {
             *plate_mode = PlateMode::Plated;
         }
-    }
-    next
-}
-
-#[cfg(test)]
-pub(crate) fn with_plate_mode(
-    architecture: &EnclosureArchitecture,
-    plate_mode: PlateMode,
-) -> EnclosureArchitecture {
-    let mut next = architecture.clone();
-    if let EnclosureArchitecture::Gasket {
-        plate_mode: current,
-        ..
-    } = &mut next
-    {
-        *current = plate_mode;
-    }
-    next
-}
-
-#[cfg(test)]
-pub(crate) fn with_compression(
-    architecture: &EnclosureArchitecture,
-    compression: GasketCompressionSpec,
-) -> EnclosureArchitecture {
-    let mut next = architecture.clone();
-    if let EnclosureArchitecture::Gasket {
-        compression: current,
-        ..
-    } = &mut next
-    {
-        *current = compression;
     }
     next
 }
@@ -742,5 +680,61 @@ mod closure_tests {
             spacing_mm >= widened_min - 1e-6,
             "clamped DiscArray spacing {spacing_mm} below widened min_pitch {widened_min}"
         );
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::test_support::capture_sender;
+
+    #[test]
+    fn pcb_gasket_styles_exclude_plate_only_styles() {
+        let styles: Vec<GasketStyle> = gasket_style_choices(GasketCarrier::Pcb)
+            .into_iter()
+            .map(|choice| choice.value)
+            .collect();
+        assert!(!styles.contains(&GasketStyle::Tadpole));
+        assert!(!styles.contains(&GasketStyle::LeafSpring));
+        assert!(styles.contains(&GasketStyle::PoronStrip));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn compression_commits_keep_the_untouched_axes_stable() {
+        let arch = crate::test_support::gasket_architecture(
+            GasketStyle::PoronStrip,
+            GasketCarrier::Plate,
+            PlateMode::Plated,
+            CaseClosureSpec::default_screws(),
+        );
+        let (dom, send, mut request) = capture_sender();
+        let edited = dom.in_runtime(|| {
+            let mut commit = compression_commit(send, &arch, |spec, v| spec.free_thickness_mm = v);
+            commit(3.0);
+            request.write().take().expect("one request").edit
+        });
+        let MechanicalSettingsPatch::SetArchitecture(EnclosureArchitecture::Gasket {
+            style,
+            carrier,
+            plate_mode,
+            compression,
+            closure,
+            ..
+        }) = edited
+        else {
+            panic!("compression commit keeps the gasket kind");
+        };
+        assert_eq!(compression.free_thickness_mm, 3.0);
+        assert_eq!(
+            (style, carrier, plate_mode),
+            (
+                GasketStyle::PoronStrip,
+                GasketCarrier::Plate,
+                PlateMode::Plated
+            )
+        );
+        assert_eq!(closure, CaseClosureSpec::default_screws());
     }
 }
