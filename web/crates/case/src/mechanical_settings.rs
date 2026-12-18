@@ -20,8 +20,6 @@ use boardstudio_application::{
     AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_core_kernel::case::readers::body_mount_drills;
-#[cfg(test)]
-use boardstudio_core_mechanical::mechanical::change::MechanicalTarget;
 use boardstudio_core_mechanical::mechanical::change::{BatteryChange, MechanicalEdit};
 pub use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange as MechanicalSettingsPatch, MechanicalDimension, MountCollection,

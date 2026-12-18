@@ -1,10 +1,10 @@
 use super::*;
 use crate::placement_types::BatteryPlacementSummary;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::test_support::placement_board_target as board_target;
 use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
-use boardstudio_core_mechanical::mechanical::effective_inputs;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementDraft, PlacementEvaluation, PlacementEvaluator,
+    PlacementDraft, PlacementEvaluation,
 };
 
 /// Assert one battery-summary detail line satisfies `matches`, naming the scenario.
@@ -2177,14 +2177,6 @@ fn placement_case_fixture(
     (runtime, configuration, assembly)
 }
 
-fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> PlacementEvaluator {
-    let accepted = runtime.model().accepted.unwrap();
-    let target: MechanicalTarget = board_target();
-    let inputs = effective_inputs(&accepted.document, &accepted.scene.board_contours, &target)
-        .expect("the placement fixture has mechanical inputs");
-    PlacementEvaluator::new(&accepted.document, &inputs, assembly)
-}
-
 // Wave UI-4b lane D3b: hardware placement drafts in the Case settings context.
 // The Case placement tool edits a session-only [`PlacementDraft`] seeded from
 // the accepted configuration and applies it as one atomic
@@ -2199,57 +2191,6 @@ mod placement_draft_case {
     use boardstudio_application::Resolution;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementDraft;
     use boardstudio_model::model::{Mount, Vec2};
-
-    #[test]
-    fn regeneration_preserves_pinned_locations_and_stays_session_only() {
-        let (runtime, configuration, assembly) =
-            placement_case_fixture("placement-pins", authored_mount_config());
-        let revision = runtime.model().accepted.unwrap().document.revision;
-        let evaluator = evaluator_for(&runtime, &assembly);
-
-        // The draft seeds from the accepted mounts; nothing starts pinned.
-        let mut base = PlacementDraft::from_accepted(&configuration, &assembly);
-        for id in ["s1", "s2", "c1"] {
-            let candidate = base
-                .get(id)
-                .unwrap_or_else(|| panic!("{id} seeds the draft"));
-            assert!(!candidate.pinned, "{id} starts unpinned");
-        }
-
-        // Session-only pinning: moving an item pins it without touching the doc.
-        base.place(suspension_item("s1", 21.0, 20.0));
-        assert!(base.get("s1").unwrap().pinned);
-        base.set_pinned("s2", true);
-        assert!(base.set_pinned("s2", true));
-        assert!(!base.set_pinned("missing", true));
-        let pinned_s1 = base.get("s1").cloned().expect("pinned s1");
-        let pinned_s2 = base.get("s2").cloned().expect("pinned s2");
-
-        // Regenerating drops the suggestion that reuses a pinned id and the
-        // one whose full-size bore overlaps the pinned bore, and keeps the
-        // clear suggestion as a fresh unpinned candidate.
-        let regenerated = base.regenerate_unpinned(
-            &evaluator,
-            [
-                suspension_item("s2", 70.0, 50.0),
-                suspension_item("s-near", 22.0, 20.0),
-                suspension_item("s-far", 70.0, 50.0),
-            ],
-        );
-        assert_eq!(regenerated.get("s1"), Some(&pinned_s1));
-        assert_eq!(regenerated.get("s2"), Some(&pinned_s2));
-        assert!(
-            regenerated.get("s-near").is_none(),
-            "the overlapping suggestion loses to the pinned bore"
-        );
-        let far = regenerated.get("s-far").expect("clear suggestion is kept");
-        assert!(!far.pinned);
-        assert_eq!(
-            runtime.model().accepted.unwrap().document.revision,
-            revision,
-            "pinning and regenerating never write the document"
-        );
-    }
 
     #[test]
     fn apply_commits_atomically_and_reverts_with_a_single_undo() {
@@ -2351,18 +2292,13 @@ mod magnetic_rail_placement_case {
     use super::sections::hardware_placement::placement_blocker_rows;
     use super::*;
     use crate::test_support::gasket_architecture;
-    use boardstudio_core_mechanical::mechanical::change::{
-        MagneticRailChange, MechanicalChange, MountChange,
-    };
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
+    #[cfg(not(target_arch = "wasm32"))]
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-        PlacementDraft, PlacementEvaluation, PlacementItem, PlacementObstacle,
-        PlacementObstacleKind,
+        PlacementDraft, PlacementEvaluation, PlacementObstacle, PlacementObstacleKind,
     };
-    use boardstudio_model::model::{
-        CaseClosureSpec, GasketCarrier, GasketPlacement, GasketStyle, Mount, PlateMode,
-        ResolvedMagneticRail, Vec2,
-    };
+    use boardstudio_model::model::{CaseClosureSpec, GasketCarrier, GasketStyle, PlateMode};
     use boardstudio_web_runtime::test_support::default_mech_config;
 
     fn rail_case_fixture(
@@ -2377,213 +2313,6 @@ mod magnetic_rail_placement_case {
             closure,
         );
         placement_case_fixture(id, config)
-    }
-
-    fn rail_item(rail: &ResolvedMagneticRail) -> PlacementItem {
-        PlacementItem::MagneticRail { rail: rail.clone() }
-    }
-
-    fn slid_bar(rail: &ResolvedMagneticRail, along_mm: f64) -> PlacementItem {
-        let mut moved = rail.clone();
-        for point in [&mut moved.at, &mut moved.channel_center] {
-            point.x += rail.tangent.x * along_mm;
-            point.y += rail.tangent.y * along_mm;
-        }
-        PlacementItem::MagneticRail { rail: moved }
-    }
-
-    #[test]
-    fn rail_draft_seeds_resolved_rails_and_slide_pins_session_only() {
-        let (runtime, configuration, assembly) =
-            rail_case_fixture("rail-seed", CaseClosureSpec::default_magnetic_rails());
-        assert!(
-            !assembly.magnetic_rails.is_empty(),
-            "fixture resolves rails: {:?}",
-            assembly.diagnostics
-        );
-        let revision = runtime.model().accepted.unwrap().document.revision;
-        let base = PlacementDraft::from_accepted(&configuration, &assembly);
-        for rail in &assembly.magnetic_rails {
-            assert!(base.get(&rail.id).is_some(), "rail {} seeds", rail.id);
-        }
-        let seed = assembly.magnetic_rails[0].clone();
-        let mut draft = base.clone();
-        draft.place(slid_bar(&seed, 2.0));
-        let placed = draft.get(&seed.id).expect("slid rail");
-        assert!(placed.pinned, "sliding pins the rail");
-        let PlacementItem::MagneticRail { rail } = &placed.item else {
-            panic!("rail item kind");
-        };
-        assert_eq!(rail.at.x, seed.at.x + seed.tangent.x * 2.0);
-        let diff = draft.changes_since(&base).summary;
-        assert_eq!(
-            diff.moved.len(),
-            1,
-            "the slide counts as one move: {diff:?}"
-        );
-        assert_eq!(
-            runtime.model().accepted.unwrap().document.revision,
-            revision,
-            "sliding never writes the document"
-        );
-    }
-
-    #[test]
-    fn rail_length_edit_and_remove_lower_to_single_anchor_batch() {
-        let (_runtime, configuration, assembly) =
-            rail_case_fixture("rail-length", CaseClosureSpec::default_magnetic_rails());
-        let base = PlacementDraft::from_accepted(&configuration, &assembly);
-        let seed = assembly.magnetic_rails[0].clone();
-
-        // Length edit: same centre, longer channel, still one pinned anchor.
-        let mut longer = seed.clone();
-        longer.length = seed.length + 5.0;
-        let mut draft = base.clone();
-        draft.place(rail_item(&longer));
-        let edits = draft
-            .changes_since(&base)
-            .commit_edits(&board_target(), None, None)
-            .expect("placement edits");
-        assert_eq!(edits.len(), 1, "one rail batch: {edits:?}");
-        let MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) =
-            &edits[0].change
-        else {
-            panic!("length edit lowers to a magnetic-rail SetPlacement: {edits:?}");
-        };
-        assert_eq!(rails.len(), 1);
-        assert_eq!(rails[0].id, seed.id);
-        assert_eq!(rails[0].length, Some(seed.length + 5.0));
-        assert_eq!(rails[0].placement, Some(GasketPlacement::User));
-
-        // Remove: the draft drops the rail and the batch suppresses auto-fill.
-        let mut removed = base.clone();
-        assert!(removed.remove(&seed.id));
-        assert!(removed.get(&seed.id).is_none());
-        assert!(!removed.remove("missing-rail"));
-        let edits = removed
-            .changes_since(&base)
-            .commit_edits(&board_target(), None, None)
-            .expect("placement edits");
-        assert!(
-            edits.iter().any(|edit| matches!(
-                &edit.change,
-                MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails })
-                    if rails.iter().any(|rail| rail.id == seed.id && rail.suppressed)
-            )),
-            "remove suppresses the run: {edits:?}"
-        );
-    }
-
-    #[test]
-    fn rail_pin_survives_regeneration_and_unpin_lowers_removal() {
-        let (runtime, configuration, assembly) =
-            rail_case_fixture("rail-regen", CaseClosureSpec::default_magnetic_rails());
-        let evaluator = evaluator_for(&runtime, &assembly);
-        let revision = runtime.model().accepted.unwrap().document.revision;
-        let mut base = PlacementDraft::from_accepted(&configuration, &assembly);
-        let seed = assembly.magnetic_rails[0].clone();
-        base.place(slid_bar(&seed, 1.0));
-        let pinned = base.get(&seed.id).cloned().expect("pinned rail");
-        let other = assembly.magnetic_rails[1].clone();
-        let regenerated =
-            base.regenerate_unpinned(&evaluator, [rail_item(&seed), slid_bar(&other, 30.0)]);
-        assert_eq!(regenerated.get(&seed.id), Some(&pinned));
-        assert_eq!(
-            runtime.model().accepted.unwrap().document.revision,
-            revision,
-            "regeneration stays session-only"
-        );
-
-        // Unpinning a previously pinned rail lowers a removal edit.
-        let mut unpinned = base.clone();
-        assert!(unpinned.set_pinned(&seed.id, false));
-        let edits = unpinned
-            .changes_since(&base)
-            .commit_edits(&board_target(), None, None)
-            .expect("placement edits");
-        assert!(
-            edits.iter().any(|edit| matches!(
-                &edit.change,
-                MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }) if rail_id == &seed.id
-            )),
-            "unpin lowers removal: {edits:?}"
-        );
-    }
-
-    #[test]
-    fn discrete_magnet_placement_pins_and_lowers_closure_batch() {
-        let (runtime, configuration, assembly) = rail_case_fixture(
-            "magnet-place",
-            CaseClosureSpec::Magnets {
-                diameter_mm: 3.0,
-                depth_mm: 2.1,
-                step_height_mm: 3.0,
-                radial_clearance_mm: 0.15,
-                min_per_half: 4,
-            },
-        );
-        assert!(assembly.magnetic_rails.is_empty());
-        let revision = runtime.model().accepted.unwrap().document.revision;
-        let base = PlacementDraft::from_accepted(&configuration, &assembly);
-        let closure_ids: Vec<String> = base
-            .candidates
-            .iter()
-            .filter_map(|candidate| match &candidate.item {
-                PlacementItem::Mount {
-                    mount,
-                    collection: MountCollection::Closure,
-                } => Some(mount.id.clone()),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            closure_ids.len() >= 4,
-            "discrete magnets seed closure sites: {closure_ids:?}"
-        );
-        let target = closure_ids[0].clone();
-        let PlacementItem::Mount { mount, .. } =
-            base.get(&target).expect("seeded magnet").item.clone()
-        else {
-            panic!("magnet item kind");
-        };
-        let mut draft = base.clone();
-        draft.place(PlacementItem::Mount {
-            mount: Mount {
-                at: Vec2 {
-                    x: mount.at.x + 1.0,
-                    y: mount.at.y,
-                },
-                ..mount.clone()
-            },
-            collection: MountCollection::Closure,
-        });
-        assert!(draft.get(&target).unwrap().pinned);
-        let edits = draft
-            .changes_since(&base)
-            .commit_edits(&board_target(), None, None)
-            .expect("placement edits");
-        assert!(
-            edits.iter().any(|edit| matches!(
-                &edit.change,
-                MechanicalChange::Mount(MountChange::SetClosureMounts(closures))
-                    if closures.iter().all(|closure| closure.kind
-                        == boardstudio_model::model::ClosureMountKind::Magnet)
-            )),
-            "magnet move lowers closure collection: {edits:?}"
-        );
-        assert!(
-            edits.iter().any(|edit| matches!(
-                &edit.change,
-                MechanicalChange::Mount(MountChange::SetClosurePins(pinned_ids))
-                    if pinned_ids.contains(&target)
-            )),
-            "magnet pin is tracked: {edits:?}"
-        );
-        assert_eq!(
-            runtime.model().accepted.unwrap().document.revision,
-            revision,
-            "magnet placement stays session-only until Apply"
-        );
     }
 
     #[test]

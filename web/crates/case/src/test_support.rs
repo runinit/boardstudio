@@ -32,6 +32,7 @@ use crate::workspace::use_case_workspace_state;
 #[cfg(not(target_arch = "wasm32"))]
 use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
+#[cfg(not(target_arch = "wasm32"))]
 use boardstudio_core_mechanical::mechanical::change::MechanicalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 use boardstudio_core_mechanical::mechanical::change::MountCollection;
@@ -788,6 +789,7 @@ pub(crate) fn authored_mount_config() -> MechanicalConfiguration {
 }
 
 /// Canonical board target for single-board placement fixtures.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn placement_board_target() -> MechanicalTarget {
     MechanicalTarget::Board {
         board_id: "board".into(),

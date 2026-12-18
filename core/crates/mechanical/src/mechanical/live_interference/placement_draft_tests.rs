@@ -576,7 +576,9 @@ fn authored_mounts_seed_unpinned_and_repin_is_idempotent() {
     )]);
     let base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &assembly);
     for id in ["s1", "s2", "c1"] {
-        let candidate = base.get(id).unwrap_or_else(|| panic!("{id} seeds the draft"));
+        let candidate = base
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} seeds the draft"));
         assert!(!candidate.pinned, "{id} starts unpinned");
     }
     let mut draft = base.clone();
@@ -1585,7 +1587,11 @@ fn resolved_rail_slide_along_tangent_pins_and_counts_a_single_move() {
         seed.channel_center.y + seed.tangent.y * 2.0
     );
     let diff = draft.changes_since(&base).summary;
-    assert_eq!(diff.moved.len(), 1, "the slide counts as one move: {diff:?}");
+    assert_eq!(
+        diff.moved.len(),
+        1,
+        "the slide counts as one move: {diff:?}"
+    );
 }
 
 #[test]
@@ -1781,8 +1787,7 @@ fn discrete_magnet_move_lowers_closure_batch_without_hole_template() {
         "discrete magnets seed closure sites: {closure_ids:?}"
     );
     let target = closure_ids[0].clone();
-    let PlacementItem::Mount { mount, .. } =
-        base.get(&target).expect("seeded magnet").item.clone()
+    let PlacementItem::Mount { mount, .. } = base.get(&target).expect("seeded magnet").item.clone()
     else {
         panic!("magnet item kind");
     };
